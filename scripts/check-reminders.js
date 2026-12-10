@@ -1,5 +1,5 @@
 // scripts/check-reminders.js (GitHub Actionsから毎日無料実行・Discord通知版)
-const admin = require('firebase-admin');
+import admin from 'firebase-admin';
 
 admin.initializeApp({
   credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))
