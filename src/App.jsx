@@ -26,7 +26,6 @@ import {
   ExternalLink,
   Trash2,
   Edit3,
-  Phone,
   MessageSquare,
   Clock,
   Search,
@@ -42,13 +41,14 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
-  Smartphone,
   ShieldCheck,
-  Globe
+  Globe,
+  AtSign,
+  Hash
 } from 'lucide-react';
 
 // ============================================================================
-// Firebase 初期化（環境変数が提供されている場合にリアルタイム同期を有効化）
+// Firebase 初期化（ご自身の環境へ貼る際はここを firebaseConfig に差し替えます）
 // ============================================================================
 const appId = 'my-team-task-app';
 
@@ -92,14 +92,6 @@ const TIMEZONES = {
 };
 
 const DEFAULT_TIMEZONE = 'America/Phoenix';
-
-/**
- * サポートする電話番号の国番号定義
- */
-const COUNTRY_CODES = [
-  { code: '+1', label: '🇺🇸 +1 (アメリカ)', placeholder: '例：555-123-4567' },
-  { code: '+81', label: '🇯🇵 +81 (日本)', placeholder: '例：090-1234-5678' }
-];
 
 /**
  * 指定タイムゾーンにおける今日の日付を YYYY-MM-DD 形式で取得する
@@ -159,7 +151,6 @@ const getOffsetDateString = (offsetDays, timeZone = DEFAULT_TIMEZONE) => {
 
 /**
  * 期限日（YYYY-MM-DD）と指定タイムゾーンの今日の差分日数を計算する
- * 戻り値: 0 = 今日、1 = 明日（1日前）、3 = 3日後（3日前）、負数 = 期限超過
  */
 const getDaysUntilDue = (dueDateStr, timeZone = DEFAULT_TIMEZONE) => {
   if (!dueDateStr) return null;
@@ -184,116 +175,42 @@ const normalizeUrl = (url) => {
 };
 
 /**
- * アメリカ (+1) または 日本 (+81) の電話番号を検証し、
- * 見やすい統一形式と E.164 形式に正規化する
+ * Discord ユーザーID（Snowflake: 17〜20桁の数字）を検証・正規化する
+ * <@123456789012345678> の形式で貼り付けられても数字だけを抽出する
  */
-const normalizePhoneNumber = (rawInput, countryCode = '+1') => {
-  if (!rawInput) return { valid: false, formatted: '', e164: '', countryCode };
+const normalizeDiscordUserId = (rawInput) => {
+  if (!rawInput || !rawInput.trim()) {
+    return { valid: true, value: '' };
+  }
   const trimmed = rawInput.trim();
-  const digitsOnly = trimmed.replace(/\D/g, '');
-
-  if (countryCode === '+1') {
-    // 先頭に + がある場合、+1 以外はエラー
-    if (trimmed.startsWith('+') && !/^\+1(?:\D|$)/.test(trimmed)) {
-      return { valid: false, formatted: '', e164: '', countryCode };
-    }
-    let national10 = '';
-    if (digitsOnly.length === 10) {
-      national10 = digitsOnly;
-    } else if (digitsOnly.length === 11 && digitsOnly.startsWith('1')) {
-      national10 = digitsOnly.slice(1);
-    } else {
-      return { valid: false, formatted: '', e164: '', countryCode };
-    }
-
-    const area = national10.slice(0, 3);
-    const prefix = national10.slice(3, 6);
-    const line = national10.slice(6, 10);
-    return {
-      valid: true,
-      formatted: `+1-${area}-${prefix}-${line}`,
-      e164: `+1${national10}`,
-      countryCode: '+1'
-    };
+  const mentionMatch = trimmed.match(/^<@!?(\d{17,20})>$/);
+  if (mentionMatch) {
+    return { valid: true, value: mentionMatch[1] };
   }
-
-  if (countryCode === '+81') {
-    // 先頭に + がある場合、+81 以外はエラー
-    if (trimmed.startsWith('+') && !/^\+81(?:\D|$)/.test(trimmed)) {
-      return { valid: false, formatted: '', e164: '', countryCode };
-    }
-
-    let national = '';
-    if (digitsOnly.startsWith('81') && (digitsOnly.length === 11 || digitsOnly.length === 12)) {
-      // +819012345678 / 8109012345678 などの入力
-      national = digitsOnly.slice(2);
-      if (national.startsWith('0') && (national.length === 10 || national.length === 11)) {
-        national = national.slice(1);
-      }
-    } else if (digitsOnly.startsWith('0') && (digitsOnly.length === 10 || digitsOnly.length === 11)) {
-      // 国内形式（090-1234-5678 / 03-1234-5678）→ 国際形式のため先頭 0 を除去
-      national = digitsOnly.slice(1);
-    } else if (!digitsOnly.startsWith('0') && (digitsOnly.length === 9 || digitsOnly.length === 10)) {
-      // 先頭 0 抜き入力（90-1234-5678 / 3-1234-5678）
-      national = digitsOnly;
-    } else {
-      return { valid: false, formatted: '', e164: '', countryCode };
-    }
-
-    if (national.length !== 9 && national.length !== 10) {
-      return { valid: false, formatted: '', e164: '', countryCode };
-    }
-
-    let formatted = '';
-    if (national.length === 10) {
-      // 携帯・IP電話など（例: +81-90-1234-5678）
-      formatted = `+81-${national.slice(0, 2)}-${national.slice(2, 6)}-${national.slice(6, 10)}`;
-    } else if (national.startsWith('3') || national.startsWith('6')) {
-      // 東京03・大阪06など（例: +81-3-1234-5678）
-      formatted = `+81-${national.slice(0, 1)}-${national.slice(1, 5)}-${national.slice(5, 9)}`;
-    } else {
-      // その他固定電話（例: +81-45-123-4567）
-      formatted = `+81-${national.slice(0, 2)}-${national.slice(2, 5)}-${national.slice(5, 9)}`;
-    }
-
-    return {
-      valid: true,
-      formatted,
-      e164: `+81${national}`,
-      countryCode: '+81'
-    };
+  if (/^\d{17,20}$/.test(trimmed)) {
+    return { valid: true, value: trimmed };
   }
-
-  return { valid: false, formatted: '', e164: '', countryCode };
+  return { valid: false, value: '' };
 };
 
 /**
- * 保存済みの電話番号をSMS API向けのE.164形式（+1... / +81...）に変換する
+ * Discord Webhook URL の簡易チェック
  */
-const toE164Phone = (phone) => {
-  if (!phone) return '';
-  const trimmed = phone.trim();
-  const detectedCode = trimmed.startsWith('+81') ? '+81' : '+1';
-  const parsed = normalizePhoneNumber(trimmed, detectedCode);
-  return parsed.valid ? parsed.e164 : phone;
+const isValidDiscordWebhookUrl = (url) => {
+  if (!url) return false;
+  return /^https:\/\/(ptb\.|canary\.)?(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[\w-]+/.test(
+    url.trim()
+  );
 };
 
 /**
- * 保存済みの電話番号をフォーム編集用に国番号とローカル番号へ分解する
+ * メンバーのDiscordメンション文字列を生成する
  */
-const splitPhoneForForm = (phone) => {
-  if (!phone) return { countryCode: '+1', localNumber: '' };
-  const trimmed = phone.trim();
-  if (trimmed.startsWith('+81')) {
-    return {
-      countryCode: '+81',
-      localNumber: trimmed.replace(/^\+81[-\s]?/, '')
-    };
+const formatMemberMention = (member) => {
+  if (member.discordUserId) {
+    return `<@${member.discordUserId}>`;
   }
-  return {
-    countryCode: '+1',
-    localNumber: trimmed.replace(/^\+1[-\s]?/, '')
-  };
+  return `@${member.name}`;
 };
 
 /**
@@ -328,6 +245,9 @@ const AVATAR_COLORS = [
   'bg-pink-500'
 ];
 
+// 操作者の選択状態を各端末のブラウザ（localStorage）に保存するためのキー
+const CURRENT_MEMBER_STORAGE_KEY = `teamsync_current_member_${appId}`;
+
 // ============================================================================
 // メインアプリケーションコンポーネント
 // ============================================================================
@@ -339,17 +259,24 @@ export default function App() {
 
   // コアデータ（Firestoreまたはローカルフォールバックで管理）
   const [members, setMembers] = useState([]);
+  const [membersLoaded, setMembersLoaded] = useState(!isFirebaseConfigured);
   const [tasks, setTasks] = useState([]);
-  const [smsLogs, setSmsLogs] = useState([]);
-  const [smsConfig, setSmsConfig] = useState({
+  const [notificationLogs, setNotificationLogs] = useState([]);
+  const [discordConfig, setDiscordConfig] = useState({
     webhookUrl: '',
-    autoCheckRemindersOnLoad: false,
-    senderName: 'TeamSync'
+    botName: 'TeamSync Task',
+    mentionEveryoneOnAll: true
   });
 
   // UI状態
-  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'members' | 'sms' | 'deploy'
-  const [currentMemberId, setCurrentMemberId] = useState('');
+  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'members' | 'notifications' | 'deploy'
+  const [currentMemberId, setCurrentMemberId] = useState(() => {
+    try {
+      return localStorage.getItem(CURRENT_MEMBER_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'incomplete' | 'completed' | 'mine' | 'urgent'
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
@@ -357,15 +284,15 @@ export default function App() {
   // モーダル状態
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState(null);
-  const [deleteConfirm, setDeleteConfirm] = useState(null); // { type: 'task' | 'member', id, label }
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
 
-  // トースト通知（SMSプレビューや操作フィードバック）
+  // トースト通知
   const [toasts, setToasts] = useState([]);
-  const [isSendingSms, setIsSendingSms] = useState(false);
+  const [isSendingNotice, setIsSendingNotice] = useState(false);
   const [copiedKey, setCopiedKey] = useState(null);
 
   // メンバー追加/編集フォーム状態
-  const [memberForm, setMemberForm] = useState({ name: '', countryCode: '+1', phone: '' });
+  const [memberForm, setMemberForm] = useState({ name: '', discordUserId: '' });
   const [editingMemberId, setEditingMemberId] = useState(null);
   const [memberFormError, setMemberFormError] = useState('');
 
@@ -376,14 +303,15 @@ export default function App() {
     link: '',
     dueDate: getOffsetDateString(3, DEFAULT_TIMEZONE),
     dueTimezone: DEFAULT_TIMEZONE,
-    assigneeType: 'ALL', // 'ALL' | 'SPECIFIC'
+    assigneeType: 'ALL',
     assigneeIds: []
   });
   const [taskFormError, setTaskFormError] = useState('');
 
-  // SMS設定フォームの一時状態
+  // Discord設定フォームの一時状態
   const [webhookInput, setWebhookInput] = useState('');
-  const [senderNameInput, setSenderNameInput] = useState('TeamSync');
+  const [botNameInput, setBotNameInput] = useState('TeamSync Task');
+  const [mentionEveryoneInput, setMentionEveryoneInput] = useState(true);
 
   // --------------------------------------------------------------------------
   // トースト通知ヘルパー
@@ -397,7 +325,7 @@ export default function App() {
   }, []);
 
   // --------------------------------------------------------------------------
-  // Firebase 認証（RULE 3 厳守）
+  // Firebase 認証
   // --------------------------------------------------------------------------
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -429,7 +357,7 @@ export default function App() {
   }, []);
 
   // --------------------------------------------------------------------------
-  // Firestore リアルタイム購読（RULE 1, 2, 3 厳守）
+  // Firestore リアルタイム購読
   // --------------------------------------------------------------------------
   useEffect(() => {
     if (!isFirebaseConfigured || !db || !user) return;
@@ -442,6 +370,7 @@ export default function App() {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
         list.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
         setMembers(list);
+        setMembersLoaded(true);
       },
       (err) => {
         console.error('Members snapshot error:', err);
@@ -455,7 +384,6 @@ export default function App() {
       tasksCol,
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        // 期限が近い順にソート（JSメモリ内でソート）
         list.sort((a, b) => (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99'));
         setTasks(list);
       },
@@ -465,30 +393,31 @@ export default function App() {
       }
     );
 
-    // 3. SMSログコレクション購読
-    const logsCol = collection(db, 'artifacts', appId, 'public', 'data', 'sms_logs');
+    // 3. 通知ログコレクション購読
+    const logsCol = collection(db, 'artifacts', appId, 'public', 'data', 'notification_logs');
     const unsubLogs = onSnapshot(
       logsCol,
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
         list.sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
-        setSmsLogs(list);
+        setNotificationLogs(list);
       },
       (err) => {
-        console.error('SMS logs snapshot error:', err);
+        console.error('Notification logs snapshot error:', err);
       }
     );
 
-    // 4. SMS設定ドキュメント購読
-    const configDoc = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'sms_config');
+    // 4. Discord設定ドキュメント購読
+    const configDoc = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'discord_config');
     const unsubConfig = onSnapshot(
       configDoc,
       (snap) => {
         if (snap.exists()) {
           const data = snap.data();
-          setSmsConfig((prev) => ({ ...prev, ...data }));
+          setDiscordConfig((prev) => ({ ...prev, ...data }));
           setWebhookInput(data.webhookUrl || '');
-          setSenderNameInput(data.senderName || 'TeamSync');
+          setBotNameInput(data.botName || 'TeamSync Task');
+          setMentionEveryoneInput(data.mentionEveryoneOnAll !== false);
         }
       },
       (err) => {
@@ -504,20 +433,30 @@ export default function App() {
     };
   }, [user]);
 
-  // 現在の操作メンバーが未選択でメンバーが存在する場合、先頭をデフォルト表示用に維持（任意選択も可）
+  // 操作者の選択状態をブラウザ（localStorage）へ自動保存する
   useEffect(() => {
+    try {
+      if (currentMemberId) {
+        localStorage.setItem(CURRENT_MEMBER_STORAGE_KEY, currentMemberId);
+      } else {
+        localStorage.removeItem(CURRENT_MEMBER_STORAGE_KEY);
+      }
+    } catch {
+      // シークレットモード等で保存できない環境では無視
+    }
+  }, [currentMemberId]);
+
+  // メンバー一覧の読み込み完了後、削除されたメンバーが選ばれていた場合のみリセットする
+  useEffect(() => {
+    if (!membersLoaded) return;
     if (currentMemberId && !members.some((m) => m.id === currentMemberId)) {
       setCurrentMemberId('');
     }
-  }, [members, currentMemberId]);
+  }, [members, membersLoaded, currentMemberId]);
 
   // --------------------------------------------------------------------------
   // タスク担当者・完了状態の計算ヘルパー
   // --------------------------------------------------------------------------
-
-  /**
-   * タスクの対象メンバーオブジェクト配列を取得する（「全員」の場合は全登録メンバー）
-   */
   const getTargetMembersForTask = useCallback(
     (task) => {
       if (task.assigneeType === 'ALL') {
@@ -529,9 +468,6 @@ export default function App() {
     [members]
   );
 
-  /**
-   * タスクの未完了メンバー一覧を取得する
-   */
   const getIncompleteMembersForTask = useCallback(
     (task) => {
       const targets = getTargetMembersForTask(task);
@@ -541,9 +477,6 @@ export default function App() {
     [getTargetMembersForTask]
   );
 
-  /**
-   * タスク全体が完了しているかどうかを判定する
-   */
   const isTaskFullyCompleted = useCallback(
     (task) => {
       const targets = getTargetMembersForTask(task);
@@ -555,94 +488,93 @@ export default function App() {
   );
 
   // --------------------------------------------------------------------------
-  // SMS送信エンジン（実Webhook連携 + Firestoreログ記録 + 画面通知）
+  // Discord Webhook 送信エンジン（ブラウザから直接送信可能・完全無料！）
   // --------------------------------------------------------------------------
-  const dispatchSmsNotification = useCallback(
-    async ({ type, task, recipients, message }) => {
-      if (!recipients || recipients.length === 0) return;
-
+  const dispatchDiscordNotification = useCallback(
+    async ({ type, task, recipients, mentionText, summaryText, embed }) => {
       const sentAt = new Date().toISOString();
-      const webhookUrl = smsConfig.webhookUrl?.trim();
+      const webhookUrl = discordConfig.webhookUrl?.trim();
       let deliveryMode = 'simulation';
-      let deliveryNote = 'アプリ内SMSシミュレーターで送信（Webhook未設定）';
+      let deliveryNote = 'アプリ内プレビューのみ（Discord Webhook URL 未設定）';
 
-      // Webhook URL が設定されている場合は実際にPOST送信を試みる
       if (webhookUrl) {
         try {
+          // Bot名に禁止文字や長さ超過がないよう調整
+          const safeUsername = (discordConfig.botName || 'TeamSync Task')
+            .replace(/discord|clyde/gi, 'Team')
+            .slice(0, 75) || 'TeamSync Task';
+
+          const payload = {
+            username: safeUsername,
+            content: mentionText ? `${mentionText}\n${summaryText}` : summaryText,
+            embeds: embed ? [embed] : []
+          };
+
           const response = await fetch(webhookUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              event: type,
-              sender: smsConfig.senderName || 'TeamSync',
-              taskId: task?.id || '',
-              taskTitle: task?.title || '',
-              dueDate: task?.dueDate || '',
-              dueTimezone: task?.dueTimezone || DEFAULT_TIMEZONE,
-              recipients: recipients.map((r) => ({
-                id: r.id,
-                name: r.name,
-                phone: toE164Phone(r.phone),
-                displayPhone: r.phone
-              })),
-              message,
-              sentAt
-            })
+            body: JSON.stringify(payload)
           });
+
           if (response.ok) {
-            deliveryMode = 'webhook_sent';
-            deliveryNote = 'Webhook経由でSMS送信リクエスト完了';
+            deliveryMode = 'discord_sent';
+            deliveryNote = 'Discordチャンネルへ送信完了！';
           } else {
-            deliveryMode = 'webhook_error';
-            deliveryNote = `Webhook応答エラー (HTTP ${response.status})`;
+            deliveryMode = 'discord_error';
+            deliveryNote = `Discord送信エラー (HTTP ${response.status})：Webhook URLをご確認ください`;
           }
         } catch (err) {
-          console.error('Webhook POST failed:', err);
-          deliveryMode = 'webhook_error';
-          deliveryNote = 'Webhook接続エラー（CORSまたはURLをご確認ください）';
+          console.error('Discord Webhook POST failed:', err);
+          deliveryMode = 'discord_error';
+          deliveryNote = 'Discordへの接続に失敗しました（URLやネットワークをご確認ください）';
         }
       }
 
-      // 各宛先ごとにSMSログを保存
-      const logEntries = recipients.map((recipient) => ({
-        type, // 'NEW_TASK' | 'REMINDER_3D' | 'REMINDER_1D'
+      const recipientSummary =
+        recipients && recipients.length > 0
+          ? recipients.map((r) => r.name).join('、')
+          : task?.assigneeType === 'ALL'
+          ? '全員'
+          : 'チャンネル全体';
+
+      const logEntry = {
+        type, // 'NEW_TASK' | 'REMINDER_3D' | 'REMINDER_1D' | 'TEST'
         taskId: task?.id || '',
-        taskTitle: task?.title || '',
-        recipientId: recipient.id,
-        recipientName: recipient.name,
-        recipientPhone: recipient.phone,
-        message,
+        taskTitle: task?.title || 'テスト通知',
+        recipientNames: recipientSummary,
+        mentionText: mentionText || '',
+        message: summaryText,
         deliveryMode,
         deliveryNote,
         sentAt
-      }));
+      };
 
       if (isFirebaseConfigured && db && user) {
-        const logsCol = collection(db, 'artifacts', appId, 'public', 'data', 'sms_logs');
-        await Promise.all(logEntries.map((entry) => addDoc(logsCol, entry)));
+        const logsCol = collection(db, 'artifacts', appId, 'public', 'data', 'notification_logs');
+        await addDoc(logsCol, logEntry);
       } else {
-        setSmsLogs((prev) => [
-          ...logEntries.map((e, idx) => ({ ...e, id: `local-log-${Date.now()}-${idx}` })),
-          ...prev
-        ]);
+        setNotificationLogs((prev) => [{ ...logEntry, id: `local-log-${Date.now()}` }, ...prev]);
       }
 
-      // リアルタイムSMS通知トーストを表示
       const typeLabel =
         type === 'NEW_TASK'
-          ? '新規タスク作成SMS通知'
+          ? '新規タスクをDiscordへ通知'
           : type === 'REMINDER_3D'
-          ? '期日3日前リマインドSMS'
-          : '期日1日前リマインドSMS';
+          ? '3日前リマインドをDiscordへ送信'
+          : type === 'REMINDER_1D'
+          ? '1日前リマインドをDiscordへ送信'
+          : 'Discordテスト通知';
 
       pushToast({
-        variant: 'sms',
-        title: `${typeLabel}（${recipients.length}名宛）`,
-        subtitle: recipients.map((r) => `${r.name} (${r.phone})`).join('、'),
-        body: message
+        variant: deliveryMode === 'discord_error' ? 'error' : 'discord',
+        title: typeLabel,
+        subtitle: `対象: ${recipientSummary}（${deliveryNote}）`,
+        body: summaryText
       });
+
+      return deliveryMode === 'discord_sent';
     },
-    [smsConfig, user, pushToast]
+    [discordConfig, user, pushToast]
   );
 
   // --------------------------------------------------------------------------
@@ -674,7 +606,7 @@ export default function App() {
   }, [tasks, getIncompleteMembersForTask]);
 
   /**
-   * リマインダーSMSを一括送信（未送信分のみ、または強制再送）
+   * リマインダーをDiscordへ一括送信（未完了者のみにメンション）
    */
   const runReminderCheck = async (includeAlreadySent = false) => {
     const targets = pendingReminders.filter((item) =>
@@ -690,23 +622,56 @@ export default function App() {
       return;
     }
 
-    setIsSendingSms(true);
+    setIsSendingNotice(true);
     try {
       for (const item of targets) {
         const { task, daysLeft, reminderType, incompleteMembers } = item;
         const tzInfo = TIMEZONES[task.dueTimezone] || TIMEZONES[DEFAULT_TIMEZONE];
-        const prefix = daysLeft === 3 ? '【期限3日前リマインド】' : '【明日が期限です！】';
-        const linkPart = task.link ? `\nリンク: ${normalizeUrl(task.link)}` : '';
-        const message = `${prefix}\nタスク「${task.title}」が未完了です。\n期限: ${task.dueDate} (${tzInfo.shortLabel})${linkPart}`;
+        const mentionText = incompleteMembers.map(formatMemberMention).join(' ');
+        const header =
+          daysLeft === 1
+            ? '🚨 **【明日が期限です！】** 未完了のタスクがあります'
+            : '⏰ **【期限3日前リマインド】** 未完了のタスクがあります';
 
-        await dispatchSmsNotification({
+        const fields = [
+          {
+            name: '📅 期限',
+            value: `${task.dueDate} (${tzInfo.flag} ${tzInfo.shortLabel})`,
+            inline: true
+          },
+          {
+            name: '⏳ 未完了メンバー',
+            value: incompleteMembers.map((m) => m.name).join('、'),
+            inline: true
+          }
+        ];
+        if (task.link) {
+          fields.push({
+            name: '🔗 関連リンク',
+            value: normalizeUrl(task.link),
+            inline: false
+          });
+        }
+
+        const embed = {
+          title: `📌 ${task.title}`,
+          description: task.description || '詳細はアプリをご確認ください。',
+          color: daysLeft === 1 ? 15158332 : 15105570, // 赤 or オレンジ
+          fields
+        };
+        if (task.link) {
+          embed.url = normalizeUrl(task.link);
+        }
+
+        await dispatchDiscordNotification({
           type: reminderType,
           task,
           recipients: incompleteMembers,
-          message
+          mentionText,
+          summaryText: header,
+          embed
         });
 
-        // 重複送信防止フラグを更新
         const updatePayload =
           daysLeft === 3
             ? { reminded3Days: true, reminded3DaysAt: new Date().toISOString() }
@@ -731,46 +696,100 @@ export default function App() {
         body: '処理中にエラーが発生しました。'
       });
     } finally {
-      setIsSendingSms(false);
+      setIsSendingNotice(false);
+    }
+  };
+
+  /**
+   * Discord Webhook のテスト送信
+   */
+  const sendTestDiscordMessage = async () => {
+    const url = webhookInput.trim();
+    if (!url) {
+      pushToast({
+        variant: 'error',
+        title: 'Webhook URLが未入力です',
+        body: '先にDiscordのWebhook URLを貼り付けて「連携設定を保存」してください。'
+      });
+      return;
+    }
+
+    // 入力中のURLを反映してテスト送信
+    setIsSendingNotice(true);
+    try {
+      const safeUsername = (botNameInput || 'TeamSync Task')
+        .replace(/discord|clyde/gi, 'Team')
+        .slice(0, 75) || 'TeamSync Task';
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: safeUsername,
+          content: '✅ **TeamSync Task からのテスト通知です！**',
+          embeds: [
+            {
+              title: 'Discord連携が完了しました',
+              description:
+                'これから新しいタスクの作成時や、期限3日前・1日前の未完了リマインドがこのチャンネルへ届きます。',
+              color: 5763719 // 緑
+            }
+          ]
+        })
+      });
+
+      if (response.ok) {
+        pushToast({
+          variant: 'success',
+          title: 'Discordへテスト送信しました！',
+          body: 'Discordチャンネルにメッセージが届いているか確認してみてください。'
+        });
+      } else {
+        pushToast({
+          variant: 'error',
+          title: `送信に失敗しました (HTTP ${response.status})`,
+          body: 'Webhook URLが途中で切れていないか確認してください。'
+        });
+      }
+    } catch (err) {
+      console.error('Test Discord webhook failed:', err);
+      pushToast({
+        variant: 'error',
+        title: '通信エラーが発生しました',
+        body: 'Webhook URLの形式（https://discord.com/api/webhooks/...）をご確認ください。'
+      });
+    } finally {
+      setIsSendingNotice(false);
     }
   };
 
   // --------------------------------------------------------------------------
-  // メンバー CRUD 操作
+  // メンバー CRUD 操作（名前 + DiscordユーザーID）
   // --------------------------------------------------------------------------
   const handleSaveMember = async (e) => {
     e.preventDefault();
     setMemberFormError('');
 
     const trimmedName = memberForm.name.trim();
-    const trimmedPhone = memberForm.phone.trim();
-    const selectedCountryCode = memberForm.countryCode || '+1';
-
     if (!trimmedName) {
       setMemberFormError('メンバーの名前を入力してください。');
       return;
     }
-    if (!trimmedPhone) {
-      setMemberFormError('SMS送信用に電話番号を入力してください。');
-      return;
-    }
 
-    // 選択された国番号（+1 / +81）に応じたバリデーション＆自動正規化
-    const parsedPhone = normalizePhoneNumber(trimmedPhone, selectedCountryCode);
-    if (!parsedPhone.valid) {
+    const parsedId = normalizeDiscordUserId(memberForm.discordUserId);
+    if (!parsedId.valid) {
       setMemberFormError(
-        selectedCountryCode === '+1'
-          ? '有効なアメリカの電話番号（+1・市外局番含む10桁）を入力してください（例: 555-123-4567）。'
-          : '有効な日本の電話番号（+81・携帯または固定電話）を入力してください（例: 090-1234-5678 または 90-1234-5678）。'
+        'DiscordユーザーIDは17〜20桁の数字で入力してください（空欄のままでも登録できます）。'
       );
       return;
     }
 
-    const formattedPhone = parsedPhone.formatted;
-
     try {
       if (editingMemberId) {
-        const payload = { name: trimmedName, phone: formattedPhone };
+        const payload = {
+          name: trimmedName,
+          discordUserId: parsedId.value
+        };
         if (isFirebaseConfigured && db && user) {
           await updateDoc(
             doc(db, 'artifacts', appId, 'public', 'data', 'members', editingMemberId),
@@ -784,14 +803,14 @@ export default function App() {
         pushToast({
           variant: 'success',
           title: 'メンバー情報を更新しました',
-          body: `${trimmedName}（${formattedPhone}）`
+          body: `${trimmedName}${parsedId.value ? '（メンション対応）' : ''}`
         });
         setEditingMemberId(null);
       } else {
         const color = AVATAR_COLORS[members.length % AVATAR_COLORS.length];
         const newMember = {
           name: trimmedName,
-          phone: formattedPhone,
+          discordUserId: parsedId.value,
           color,
           createdAt: new Date().toISOString()
         };
@@ -809,10 +828,10 @@ export default function App() {
         pushToast({
           variant: 'success',
           title: '新しいメンバーを登録しました',
-          body: `${trimmedName}さんを追加しました。SMS通知の対象になります。`
+          body: `${trimmedName}さんを追加しました。`
         });
       }
-      setMemberForm({ name: '', countryCode: selectedCountryCode, phone: '' });
+      setMemberForm({ name: '', discordUserId: '' });
     } catch (err) {
       console.error('Save member error:', err);
       setMemberFormError('保存に失敗しました。通信状況を確認してください。');
@@ -838,7 +857,7 @@ export default function App() {
   };
 
   // --------------------------------------------------------------------------
-  // タスク CRUD 操作 & 作成時SMS通知（要望④⑤⑥⑦）
+  // タスク CRUD 操作 & 作成時 Discord 通知
   // --------------------------------------------------------------------------
   const openCreateTaskModal = () => {
     setEditingTask(null);
@@ -911,7 +930,6 @@ export default function App() {
 
     try {
       if (editingTask) {
-        // 既存タスク編集（期限またはタイムゾーンが変更されたらリマインドフラグをリセット）
         const dueDateChanged =
           editingTask.dueDate !== taskForm.dueDate ||
           (editingTask.dueTimezone || DEFAULT_TIMEZONE) !== selectedTimezone;
@@ -944,7 +962,7 @@ export default function App() {
           body: `「${title}」の変更を保存しました。`
         });
       } else {
-        // 新規タスク作成（要望⑦：作成時に該当者へSMS通知を自動送信）
+        // 新規タスク作成 → Discord へ即時通知
         const newTaskData = {
           title,
           description: taskForm.description.trim(),
@@ -973,7 +991,6 @@ export default function App() {
           setTasks((prev) => [{ id: createdTaskId, ...newTaskData }, ...prev]);
         }
 
-        // SMS送信先を決定（「全員」なら登録メンバー全員、個別指定なら対象者）
         const recipients =
           newTaskData.assigneeType === 'ALL'
             ? members
@@ -982,30 +999,57 @@ export default function App() {
         const assigneeLabel =
           newTaskData.assigneeType === 'ALL'
             ? '全員'
-            : recipients.map((r) => r.name).join('・');
+            : recipients.map((r) => r.name).join('・') || '指定メンバー';
 
-        const linkLine = newTaskData.link ? `\nリンク: ${normalizeUrl(newTaskData.link)}` : '';
-        const detailLine = newTaskData.description
-          ? `\n詳細: ${newTaskData.description.slice(0, 60)}${newTaskData.description.length > 60 ? '…' : ''}`
-          : '';
+        const mentionText =
+          newTaskData.assigneeType === 'ALL' && discordConfig.mentionEveryoneOnAll
+            ? '@everyone'
+            : recipients.map(formatMemberMention).join(' ');
+
         const tzInfo = TIMEZONES[selectedTimezone] || TIMEZONES[DEFAULT_TIMEZONE];
-
-        const smsMessage = `【新規タスク作成】\n「${title}」が追加されました。\n担当: ${assigneeLabel}\n期限: ${newTaskData.dueDate} (${tzInfo.shortLabel})${detailLine}${linkLine}`;
-
-        if (recipients.length > 0) {
-          await dispatchSmsNotification({
-            type: 'NEW_TASK',
-            task: { id: createdTaskId, ...newTaskData },
-            recipients,
-            message: smsMessage
-          });
-        } else {
-          pushToast({
-            variant: 'success',
-            title: 'タスクを追加しました',
-            body: 'メンバーを登録すると、作成時にSMS通知が自動送信されます。'
+        const fields = [
+          {
+            name: '📅 期限',
+            value: `${newTaskData.dueDate} (${tzInfo.flag} ${tzInfo.shortLabel})`,
+            inline: true
+          },
+          {
+            name: '👥 該当者',
+            value: assigneeLabel,
+            inline: true
+          },
+          {
+            name: '✍️ 作成者',
+            value: createdByName,
+            inline: true
+          }
+        ];
+        if (newTaskData.link) {
+          fields.push({
+            name: '🔗 関連リンク',
+            value: normalizeUrl(newTaskData.link),
+            inline: false
           });
         }
+
+        const embed = {
+          title: `🆕 ${title}`,
+          description: newTaskData.description || '（詳細メモなし）',
+          color: 5793266, // Discord Blurple (#5865F2)
+          fields
+        };
+        if (newTaskData.link) {
+          embed.url = normalizeUrl(newTaskData.link);
+        }
+
+        await dispatchDiscordNotification({
+          type: 'NEW_TASK',
+          task: { id: createdTaskId, ...newTaskData },
+          recipients,
+          mentionText,
+          summaryText: `📢 **新しいタスクが追加されました！**`,
+          embed
+        });
       }
 
       setIsTaskModalOpen(false);
@@ -1080,31 +1124,44 @@ export default function App() {
   };
 
   // --------------------------------------------------------------------------
-  // SMS Webhook 設定保存
+  // Discord Webhook 設定保存
   // --------------------------------------------------------------------------
-  const handleSaveSmsConfig = async (e) => {
+  const handleSaveDiscordConfig = async (e) => {
     e.preventDefault();
+    const trimmedUrl = webhookInput.trim();
+
+    if (trimmedUrl && !isValidDiscordWebhookUrl(trimmedUrl)) {
+      pushToast({
+        variant: 'error',
+        title: 'Webhook URLの形式が正しくありません',
+        body: '「https://discord.com/api/webhooks/...」から始まるURLを貼り付けてください。'
+      });
+      return;
+    }
+
     const payload = {
-      webhookUrl: webhookInput.trim(),
-      senderName: senderNameInput.trim() || 'TeamSync',
+      webhookUrl: trimmedUrl,
+      botName: botNameInput.trim() || 'TeamSync Task',
+      mentionEveryoneOnAll: mentionEveryoneInput,
       updatedAt: new Date().toISOString()
     };
+
     try {
       if (isFirebaseConfigured && db && user) {
         await setDoc(
-          doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'sms_config'),
+          doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'discord_config'),
           payload,
           { merge: true }
         );
       } else {
-        setSmsConfig((prev) => ({ ...prev, ...payload }));
+        setDiscordConfig((prev) => ({ ...prev, ...payload }));
       }
       pushToast({
         variant: 'success',
-        title: 'SMS連携設定を保存しました',
+        title: 'Discord連携設定を保存しました',
         body: payload.webhookUrl
-          ? 'タスク作成・リマインド時にWebhookへ送信されます。'
-          : 'Webhookが空のためシミュレーションモードで動作します。'
+          ? 'タスク作成・リマインド時にDiscordへ自動投稿されます！'
+          : 'Webhook URLが空のため、アプリ内プレビューモードで動作します。'
       });
     } catch (err) {
       console.error('Save config error:', err);
@@ -1112,13 +1169,13 @@ export default function App() {
   };
 
   // --------------------------------------------------------------------------
-  // サンプルデータ投入（初回オンボーディング用）
+  // サンプルデータ投入
   // --------------------------------------------------------------------------
   const loadDemoData = async () => {
     const demoMembers = [
-      { name: '佐藤 健太', phone: '+1-480-555-0142', color: AVATAR_COLORS[0], createdAt: new Date().toISOString() },
-      { name: '鈴木 美咲', phone: '+1-480-555-0188', color: AVATAR_COLORS[1], createdAt: new Date().toISOString() },
-      { name: '高橋 翔太', phone: '+81-90-1234-5678', color: AVATAR_COLORS[2], createdAt: new Date().toISOString() }
+      { name: '佐藤 健太', discordUserId: '', color: AVATAR_COLORS[0], createdAt: new Date().toISOString() },
+      { name: '鈴木 美咲', discordUserId: '', color: AVATAR_COLORS[1], createdAt: new Date().toISOString() },
+      { name: '高橋 翔太', discordUserId: '', color: AVATAR_COLORS[2], createdAt: new Date().toISOString() }
     ];
 
     try {
@@ -1142,7 +1199,7 @@ export default function App() {
           title: '次回定例ミーティングの議題提出',
           description: '各自担当プロジェクトの進捗と課題を共有ドキュメントに追記してください。',
           link: 'https://docs.google.com',
-          dueDate: getOffsetDateString(1, 'America/Phoenix'), // 1日前リマインド対象（メサ時間）
+          dueDate: getOffsetDateString(1, 'America/Phoenix'),
           dueTimezone: 'America/Phoenix',
           assigneeType: 'ALL',
           assigneeIds: [],
@@ -1157,7 +1214,7 @@ export default function App() {
           title: 'デザイン案の最終レビューと承認',
           description: 'トップページとモバイル画面のUIデザインを確認し、修正点をコメントしてください。',
           link: 'https://github.com',
-          dueDate: getOffsetDateString(3, 'Asia/Tokyo'), // 3日前リマインド対象（日本時間）
+          dueDate: getOffsetDateString(3, 'Asia/Tokyo'),
           dueTimezone: 'Asia/Tokyo',
           assigneeType: 'SPECIFIC',
           assigneeIds: [createdIds[1], createdIds[2]],
@@ -1267,7 +1324,6 @@ export default function App() {
     });
   }, [tasks, statusFilter, searchQuery, currentMemberId, isTaskFullyCompleted, getTargetMembersForTask]);
 
-  // クリップボードコピーヘルパー（iframe対応フォールバック付き）
   const copyToClipboard = (text, key) => {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1287,8 +1343,8 @@ export default function App() {
     }
   };
 
-  // GitHub Actions 自動リマインダー用ワークフローYAMLテンプレート
-  const githubActionsYaml = `name: Daily SMS Task Reminder
+  // GitHub Actions 自動リマインダー用ワークフローYAMLテンプレート（完全無料・Discord用）
+  const githubActionsYaml = `name: Daily Discord Task Reminder
 
 on:
   schedule:
@@ -1299,31 +1355,32 @@ on:
   workflow_dispatch: # GitHub画面から手動実行も可能
 
 jobs:
-  send-sms-reminders:
+  send-discord-reminders:
     runs-on: ubuntu-latest
     steps:
-      - name: Check tasks & send SMS via Twilio
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check tasks & send Discord reminders
         env:
-          TWILIO_ACCOUNT_SID: \${{ secrets.TWILIO_ACCOUNT_SID }}
-          TWILIO_AUTH_TOKEN: \${{ secrets.TWILIO_AUTH_TOKEN }}
-          TWILIO_PHONE_NUMBER: \${{ secrets.TWILIO_PHONE_NUMBER }}
-          FIREBASE_PROJECT_ID: \${{ secrets.FIREBASE_PROJECT_ID }}
+          DISCORD_WEBHOOK_URL: \${{ secrets.DISCORD_WEBHOOK_URL }}
           FIREBASE_SERVICE_ACCOUNT: \${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
-          npm install firebase-admin twilio
+          npm install firebase-admin
           node scripts/check-reminders.js`;
 
-  const reminderScriptJs = `// scripts/check-reminders.js (GitHub Actionsから毎日実行)
+  const reminderScriptJs = `// scripts/check-reminders.js (GitHub Actionsから毎日無料実行・Discord通知版)
 const admin = require('firebase-admin');
-const twilio = require('twilio');
 
 admin.initializeApp({
   credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))
 });
 const db = admin.firestore();
-const smsClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 
-// 指定タイムゾーンでの「今日 (YYYY-MM-DD)」を取得
+// 指定タイムゾーンでの「今日 (YYYY-MM-DD)」をUTCミリ秒で取得
 function getTodayInTimeZone(timeZone) {
   const tz = timeZone === 'Asia/Tokyo' ? 'Asia/Tokyo' : 'America/Phoenix';
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -1338,21 +1395,11 @@ function getTodayInTimeZone(timeZone) {
   return Date.UTC(y, m - 1, d);
 }
 
-// +1 (アメリカ) / +81 (日本) の電話番号を E.164 形式に変換
-function toE164(phone) {
-  const trimmed = (phone || '').trim();
-  const digits = trimmed.replace(/\\D/g, '');
-  if (trimmed.startsWith('+81') || digits.startsWith('81')) {
-    let national = digits.startsWith('81') ? digits.slice(2) : digits;
-    if (national.startsWith('0')) national = national.slice(1);
-    return \`+81\${national}\`;
-  }
-  const usDigits = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
-  return \`+1\${usDigits}\`;
-}
-
 async function main() {
-  const appId = '${appId}';
+  const appId = '${appId}'; // ← ご自身の src/App.jsx 内の appId と合わせてください
+  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+  if (!webhookUrl) throw new Error('DISCORD_WEBHOOK_URL が未設定です');
+
   const membersSnap = await db.collection(\`artifacts/\${appId}/public/data/members\`).get();
   const members = membersSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
@@ -1363,9 +1410,8 @@ async function main() {
     const [y, m, d] = (task.dueDate || '').split('-').map(Number);
     if (!y) continue;
 
-    // タスクに設定されたタイムゾーン（America/Phoenix または Asia/Tokyo）基準で残り日数を判定
     const tz = task.dueTimezone || 'America/Phoenix';
-    const tzLabel = tz === 'Asia/Tokyo' ? '日本時間 JST' : 'メサ時間 MST';
+    const tzLabel = tz === 'Asia/Tokyo' ? '🇯🇵 日本時間 JST' : '🇺🇸 メサ時間 MST';
     const todayUtc = getTodayInTimeZone(tz);
     const dueUtc = Date.UTC(y, m - 1, d);
     const diffDays = Math.round((dueUtc - todayUtc) / (1000 * 60 * 60 * 24));
@@ -1378,19 +1424,57 @@ async function main() {
       ? members
       : members.filter(mb => (task.assigneeIds || []).includes(mb.id));
     const incomplete = targets.filter(mb => !(task.completedBy || []).includes(mb.id));
+    if (incomplete.length === 0) continue;
 
-    for (const member of incomplete) {
-      await smsClient.messages.create({
-        body: \`【期限\${diffDays}日前】タスク「\${task.title}」が未完了です（期限: \${task.dueDate} \${tzLabel}）\`,
-        from: process.env.TWILIO_PHONE_NUMBER,
-        to: toE164(member.phone)
-      });
+    const mentions = incomplete
+      .map(mb => (mb.discordUserId ? \`<@\${mb.discordUserId}>\` : \`@\${mb.name}\`))
+      .join(' ');
+
+    const header = diffDays === 1
+      ? '🚨 **【明日が期限です！】** 未完了のタスクがあります'
+      : '⏰ **【期限3日前リマインド】** 未完了のタスクがあります';
+
+    const fields = [
+      { name: '📅 期限', value: \`\${task.dueDate} (\${tzLabel})\`, inline: true },
+      { name: '⏳ 未完了メンバー', value: incomplete.map(mb => mb.name).join('、'), inline: true }
+    ];
+    if (task.link) {
+      const url = /^https?:\\/\\//i.test(task.link) ? task.link : \`https://\${task.link}\`;
+      fields.push({ name: '🔗 関連リンク', value: url, inline: false });
     }
 
-    await docSnap.ref.update(diffDays === 3 ? { reminded3Days: true } : { reminded1Day: true });
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'TeamSync Task',
+        content: \`\${mentions}\\n\${header}\`,
+        embeds: [{
+          title: \`📌 \${task.title}\`,
+          description: task.description || '詳細はアプリをご確認ください。',
+          color: diffDays === 1 ? 15158332 : 15105570,
+          fields
+        }]
+      })
+    });
+
+    if (!res.ok) {
+      console.error('Discord send failed:', res.status);
+      continue;
+    }
+
+    await docSnap.ref.update(
+      diffDays === 3
+        ? { reminded3Days: true, reminded3DaysAt: new Date().toISOString() }
+        : { reminded1Day: true, reminded1DayAt: new Date().toISOString() }
+    );
   }
 }
-main().catch(console.error);`;
+
+main().catch(err => {
+  console.error(err);
+  process.exit(1);
+});`;
 
   // --------------------------------------------------------------------------
   // 期限バッジのスタイル計算
@@ -1449,7 +1533,6 @@ main().catch(console.error);`;
     );
   };
 
-  // 未送信リマインダー件数（バッジ表示用）
   const unsentReminderCount = pendingReminders.filter((r) => !r.alreadySent).length;
 
   // ==========================================================================
@@ -1458,15 +1541,15 @@ main().catch(console.error);`;
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans selection:bg-indigo-100 selection:text-indigo-900 pb-20 md:pb-10">
       {/* ====================================================================
-          トースト通知エリア（SMS通知のスマホ受信風プレビュー含む）
+          トースト通知エリア
       ==================================================================== */}
       <div className="fixed top-4 right-4 z-50 flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
             className={`pointer-events-auto rounded-2xl shadow-xl border p-4 transition-all duration-300 backdrop-blur-md ${
-              toast.variant === 'sms'
-                ? 'bg-slate-900/95 text-white border-indigo-500/40'
+              toast.variant === 'discord'
+                ? 'bg-[#313338]/95 text-white border-[#5865F2]/60'
                 : toast.variant === 'error'
                 ? 'bg-rose-50 text-rose-900 border-rose-200'
                 : toast.variant === 'success'
@@ -1477,8 +1560,8 @@ main().catch(console.error);`;
             <div className="flex items-start gap-3">
               <div
                 className={`p-2 rounded-xl shrink-0 ${
-                  toast.variant === 'sms'
-                    ? 'bg-indigo-500 text-white'
+                  toast.variant === 'discord'
+                    ? 'bg-[#5865F2] text-white'
                     : toast.variant === 'error'
                     ? 'bg-rose-100 text-rose-600'
                     : toast.variant === 'success'
@@ -1486,8 +1569,8 @@ main().catch(console.error);`;
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
-                {toast.variant === 'sms' ? (
-                  <Smartphone className="w-4 h-4" />
+                {toast.variant === 'discord' ? (
+                  <Hash className="w-4 h-4" />
                 ) : toast.variant === 'error' ? (
                   <AlertCircle className="w-4 h-4" />
                 ) : (
@@ -1506,12 +1589,20 @@ main().catch(console.error);`;
                   </button>
                 </div>
                 {toast.subtitle && (
-                  <p className="text-xs text-indigo-300 mt-0.5 truncate">宛先: {toast.subtitle}</p>
+                  <p
+                    className={`text-xs mt-0.5 truncate ${
+                      toast.variant === 'discord' ? 'text-indigo-300' : 'text-slate-500'
+                    }`}
+                  >
+                    {toast.subtitle}
+                  </p>
                 )}
                 {toast.body && (
                   <p
                     className={`text-xs mt-1.5 whitespace-pre-line leading-relaxed ${
-                      toast.variant === 'sms' ? 'text-slate-200 bg-slate-800/80 p-2 rounded-lg' : 'text-slate-600'
+                      toast.variant === 'discord'
+                        ? 'text-slate-200 bg-[#2B2D31] p-2 rounded-lg'
+                        : 'text-slate-600'
                     }`}
                   >
                     {toast.body}
@@ -1530,7 +1621,7 @@ main().catch(console.error);`;
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           {/* ブランドロゴ */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-200 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#5865F2] to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-200 shrink-0">
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -1546,6 +1637,11 @@ main().catch(console.error);`;
                 <span className="truncate">
                   {isFirebaseConfigured && user ? '複数端末リアルタイム同期中' : 'ローカルプレビュー'}
                 </span>
+                {discordConfig.webhookUrl && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#5865F2]/10 text-[#5865F2] font-bold">
+                    Discord連携中
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1556,13 +1652,13 @@ main().catch(console.error);`;
               { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
               { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
               {
-                id: 'sms',
-                label: 'SMS・リマインド',
+                id: 'notifications',
+                label: 'Discord・リマインド',
                 icon: MessageSquare,
                 badge: unsentReminderCount > 0 ? unsentReminderCount : null,
                 badgeUrgent: unsentReminderCount > 0
               },
-              { id: 'deploy', label: 'GitHub・連携', icon: GitBranch }
+              { id: 'deploy', label: '連携・設定', icon: GitBranch }
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1644,20 +1740,45 @@ main().catch(console.error);`;
             ============================================================== */}
             {activeTab === 'tasks' && (
               <div className="space-y-6">
+                {/* Discord Webhook 未設定時の案内バー */}
+                {!discordConfig.webhookUrl && (
+                  <div className="bg-[#5865F2]/10 border border-[#5865F2]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start sm:items-center gap-3">
+                      <div className="p-2 rounded-xl bg-[#5865F2] text-white shrink-0">
+                        <Hash className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">
+                          Discord Webhook URL を設定すると、無料でリアルタイム通知が届きます
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          「連携・設定」タブにDiscordチャンネルのWebhook URLを貼るだけで完了します（サーバー不要・完全無料）。
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab('deploy')}
+                      className="px-4 py-2 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-white text-xs sm:text-sm font-bold transition-all shadow-sm shrink-0"
+                    >
+                      Discordを設定する
+                    </button>
+                  </div>
+                )}
+
                 {/* 初期空状態オンボーディングバナー */}
                 {members.length === 0 && tasks.length === 0 && (
-                  <div className="bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-700 rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-indigo-200/70">
+                  <div className="bg-gradient-to-br from-[#5865F2] via-indigo-600 to-violet-700 rounded-3xl p-6 sm:p-8 text-white shadow-xl shadow-indigo-200/70">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
                       <div className="space-y-2 max-w-xl">
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-xs font-semibold backdrop-blur-sm">
                           <Sparkles className="w-3.5 h-3.5" />
-                          グループタスク管理をはじめましょう
+                          完全無料・Discord通知対応グループタスク管理
                         </div>
                         <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
                           まずはメンバーを登録して、タスクを共有しましょう
                         </h2>
                         <p className="text-indigo-100 text-sm leading-relaxed">
-                          メンバーの名前と電話番号を登録すると、タスク作成時のSMS通知や、期限3日前・1日前の未完了者への自動リマインドが利用できます。
+                          メンバーの名前とDiscordユーザーIDを登録すると、タスク作成時や期限3日前・1日前の未完了リマインド時に、Discord上でメンション付きの通知が届きます。
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -1670,7 +1791,7 @@ main().catch(console.error);`;
                         </button>
                         <button
                           onClick={loadDemoData}
-                          className="px-5 py-3 rounded-xl bg-indigo-500/40 hover:bg-indigo-500/60 text-white border border-white/25 font-semibold text-sm transition-all flex items-center gap-2"
+                          className="px-5 py-3 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-semibold text-sm transition-all flex items-center gap-2"
                         >
                           <Sparkles className="w-4 h-4" />
                           サンプルデータで試す
@@ -1692,17 +1813,17 @@ main().catch(console.error);`;
                           期限3日前・1日前の未完了リマインド対象が {unsentReminderCount} 件あります
                         </p>
                         <p className="text-xs text-amber-700">
-                          完了していない担当メンバーの電話番号宛にSMSリマインダーを送信できます。
+                          完了していない担当メンバーへメンション付きでDiscordリマインダーを送信できます。
                         </p>
                       </div>
                     </div>
                     <button
                       onClick={() => runReminderCheck(false)}
-                      disabled={isSendingSms}
+                      disabled={isSendingNotice}
                       className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold transition-all shadow-sm flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
                     >
                       <Send className="w-4 h-4" />
-                      今すぐSMSリマインド送信
+                      今すぐDiscordへリマインド送信
                     </button>
                   </div>
                 )}
@@ -1735,10 +1856,9 @@ main().catch(console.error);`;
                   </div>
                 </div>
 
-                {/* コントロールバー（検索・フィルター・新規追加ボタン） */}
+                {/* コントロールバー */}
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
-                    {/* 検索 */}
                     <div className="relative flex-1 max-w-md">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
@@ -1750,7 +1870,6 @@ main().catch(console.error);`;
                       />
                     </div>
 
-                    {/* フィルターピル */}
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
                       {[
                         { id: 'all', label: 'すべて' },
@@ -1774,10 +1893,9 @@ main().catch(console.error);`;
                     </div>
                   </div>
 
-                  {/* 新規タスク追加ボタン */}
                   <button
                     onClick={openCreateTaskModal}
-                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-bold text-sm shadow-md shadow-indigo-200 transition-all flex items-center justify-center gap-2 shrink-0"
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#5865F2] to-violet-600 hover:from-[#4752C4] hover:to-violet-700 text-white font-bold text-sm shadow-md shadow-indigo-200 transition-all flex items-center justify-center gap-2 shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                     新しいタスクを追加
@@ -1806,7 +1924,11 @@ main().catch(console.error);`;
                       const fullyDone = isTaskFullyCompleted(task);
                       const isExpanded = Boolean(expandedTaskIds[task.id]);
                       const progressPercent =
-                        targets.length > 0 ? Math.round((completedCount / targets.length) * 100) : fullyDone ? 100 : 0;
+                        targets.length > 0
+                          ? Math.round((completedCount / targets.length) * 100)
+                          : fullyDone
+                          ? 100
+                          : 0;
 
                       const isCurrentMemberAssigned =
                         currentMemberId && targets.some((m) => m.id === currentMemberId);
@@ -1823,9 +1945,7 @@ main().catch(console.error);`;
                           }`}
                         >
                           <div className="p-4 sm:p-5">
-                            {/* 上部行：完了チェック + タイトル + アクション */}
                             <div className="flex items-start gap-3.5">
-                              {/* タスク全体の完了トグルボタン */}
                               <button
                                 onClick={() => toggleEntireTaskCompletion(task)}
                                 title={fullyDone ? '未完了に戻す' : '全員分を完了にする'}
@@ -1842,7 +1962,6 @@ main().catch(console.error);`;
                                 )}
                               </button>
 
-                              {/* メイン情報 */}
                               <div className="flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2 mb-1.5">
                                   {renderDueDateBadge(task.dueDate, fullyDone, task.dueTimezone)}
@@ -1858,11 +1977,9 @@ main().catch(console.error);`;
                                     </span>
                                   )}
                                   {(task.reminded3Days || task.reminded1Day) && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-violet-50 text-violet-700 border border-violet-200">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#5865F2]/10 text-[#5865F2] border border-[#5865F2]/25">
                                       <MessageSquare className="w-3 h-3" />
-                                      {task.reminded1Day
-                                        ? '1日前SMS済'
-                                        : '3日前SMS済'}
+                                      {task.reminded1Day ? '1日前通知済' : '3日前通知済'}
                                     </span>
                                   )}
                                 </div>
@@ -1881,7 +1998,6 @@ main().catch(console.error);`;
                                   </p>
                                 )}
 
-                                {/* 外部リンク */}
                                 {task.link && (
                                   <div className="mt-2.5">
                                     <a
@@ -1897,7 +2013,6 @@ main().catch(console.error);`;
                                 )}
                               </div>
 
-                              {/* 編集・削除ボタン */}
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   onClick={() => openEditTaskModal(task)}
@@ -1922,11 +2037,9 @@ main().catch(console.error);`;
                               </div>
                             </div>
 
-                            {/* 下部：担当者ごとの個別完了チェックエリア */}
                             {targets.length > 0 && (
                               <div className="mt-4 pt-3.5 border-t border-slate-100">
                                 <div className="flex flex-wrap items-center justify-between gap-3">
-                                  {/* メンバーごとの完了チップ（クリックで各自の完了を切り替え可能） */}
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-xs font-semibold text-slate-500 mr-1">
                                       担当進捗 ({completedCount}/{targets.length}):
@@ -1948,10 +2061,16 @@ main().catch(console.error);`;
                                         >
                                           <span
                                             className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
-                                              isDone ? 'bg-emerald-500' : member.color || 'bg-indigo-500'
+                                              isDone
+                                                ? 'bg-emerald-500'
+                                                : member.color || 'bg-indigo-500'
                                             }`}
                                           >
-                                            {isDone ? <Check className="w-3 h-3" /> : member.name.slice(0, 1)}
+                                            {isDone ? (
+                                              <Check className="w-3 h-3" />
+                                            ) : (
+                                              member.name.slice(0, 1)
+                                            )}
                                           </span>
                                           <span>{member.name}</span>
                                         </button>
@@ -1959,7 +2078,6 @@ main().catch(console.error);`;
                                     })}
                                   </div>
 
-                                  {/* 現在選択中の操作メンバー用のワンタップ完了ボタン */}
                                   <div className="flex items-center gap-2 ml-auto">
                                     {isCurrentMemberAssigned && (
                                       <button
@@ -1995,7 +2113,6 @@ main().catch(console.error);`;
                                   </div>
                                 </div>
 
-                                {/* 進捗バー */}
                                 <div className="mt-2.5 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                                   <div
                                     className={`h-full rounded-full transition-all duration-300 ${
@@ -2005,7 +2122,6 @@ main().catch(console.error);`;
                                   />
                                 </div>
 
-                                {/* 折りたたみ詳細（作成者やリマインド予定） */}
                                 {isExpanded && (
                                   <div className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500 flex flex-wrap gap-x-6 gap-y-1.5">
                                     <span>作成者: {task.createdBy || 'メンバー'}</span>
@@ -2014,7 +2130,10 @@ main().catch(console.error);`;
                                       未完了リマインド対象:{' '}
                                       {getIncompleteMembersForTask(task).length > 0
                                         ? getIncompleteMembersForTask(task)
-                                            .map((m) => `${m.name}(${m.phone})`)
+                                            .map(
+                                              (m) =>
+                                                `${m.name}${m.discordUserId ? ' (メンション有)' : ''}`
+                                            )
                                             .join('、')
                                         : 'なし（全員完了）'}
                                     </span>
@@ -2032,15 +2151,14 @@ main().catch(console.error);`;
             )}
 
             {/* ==============================================================
-                TAB 2: メンバー管理（名前・電話番号登録）
+                TAB 2: メンバー管理（名前・DiscordユーザーID登録）
             ============================================================== */}
             {activeTab === 'members' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* メンバー登録フォーム */}
                 <div className="lg:col-span-5">
                   <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6 sticky top-24">
                     <div className="flex items-center gap-2.5 mb-4">
-                      <div className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
+                      <div className="p-2 rounded-xl bg-[#5865F2]/10 text-[#5865F2]">
                         <Users className="w-5 h-5" />
                       </div>
                       <div>
@@ -2048,7 +2166,7 @@ main().catch(console.error);`;
                           {editingMemberId ? 'メンバー情報を編集' : '新しいメンバーを登録'}
                         </h2>
                         <p className="text-xs text-slate-500">
-                          SMS通知とリマインダー送信に使用されます
+                          DiscordユーザーIDを入れると個別にメンションが届きます
                         </p>
                       </div>
                     </div>
@@ -2071,44 +2189,25 @@ main().catch(console.error);`;
 
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                          電話番号（SMS受信用 / 国番号選択） <span className="text-rose-500">*</span>
+                          Discord ユーザーID（任意・個別メンション用）
                         </label>
-                        <div className="flex items-stretch rounded-xl border border-slate-200 focus-within:ring-2 focus-within:ring-indigo-500 overflow-hidden bg-white">
-                          <select
-                            aria-label="国番号を選択"
-                            value={memberForm.countryCode}
+                        <div className="relative">
+                          <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={memberForm.discordUserId}
                             onChange={(e) =>
                               setMemberForm((prev) => ({
                                 ...prev,
-                                countryCode: e.target.value
+                                discordUserId: e.target.value
                               }))
                             }
-                            className="bg-slate-100 hover:bg-slate-200/70 text-slate-800 text-xs font-bold px-2.5 py-2.5 border-r border-slate-200 focus:outline-none cursor-pointer shrink-0"
-                          >
-                            {COUNTRY_CODES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.label}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="tel"
-                            value={memberForm.phone}
-                            onChange={(e) =>
-                              setMemberForm((prev) => ({ ...prev, phone: e.target.value }))
-                            }
-                            placeholder={
-                              memberForm.countryCode === '+81'
-                                ? '例：090-1234-5678'
-                                : '例：555-123-4567'
-                            }
-                            className="w-full px-3 py-2.5 text-sm focus:outline-none"
+                            placeholder="例：123456789012345678"
+                            className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-1">
-                          {memberForm.countryCode === '+81'
-                            ? '日本の番号（例: 090-1234-5678）を入力すると、自動的に国際形式（+81-90-1234-5678）で保存されます。'
-                            : 'アメリカの市外局番含む10桁（例: 555-123-4567）を入力すると、自動的に +1-XXX-XXX-XXXX 形式で保存されます。'}
+                        <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+                          Discordアプリの設定＞詳細設定で「開発者モード」をオンにし、自分のアイコンをタップ→「ユーザーIDをコピー」した18桁前後の数字を貼ります（未入力でも名前表示で通知されます）。
                         </p>
                       </div>
 
@@ -2122,9 +2221,13 @@ main().catch(console.error);`;
                       <div className="flex items-center gap-2 pt-1">
                         <button
                           type="submit"
-                          className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2"
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2"
                         >
-                          {editingMemberId ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                          {editingMemberId ? (
+                            <Check className="w-4 h-4" />
+                          ) : (
+                            <Plus className="w-4 h-4" />
+                          )}
                           {editingMemberId ? '変更を保存' : 'メンバーを登録'}
                         </button>
                         {editingMemberId && (
@@ -2132,7 +2235,7 @@ main().catch(console.error);`;
                             type="button"
                             onClick={() => {
                               setEditingMemberId(null);
-                              setMemberForm({ name: '', countryCode: '+1', phone: '' });
+                              setMemberForm({ name: '', discordUserId: '' });
                               setMemberFormError('');
                             }}
                             className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition-colors"
@@ -2169,13 +2272,12 @@ main().catch(console.error);`;
                         まだメンバーが登録されていません
                       </p>
                       <p className="text-xs text-slate-500 mt-1">
-                        左のフォームから名前と電話番号を登録してください。
+                        左のフォームから名前とDiscordユーザーIDを登録してください。
                       </p>
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       {members.map((member) => {
-                        // このメンバーの未完了タスク数を集計
                         const incompleteCount = tasks.filter((t) => {
                           const assigned =
                             t.assigneeType === 'ALL' ||
@@ -2216,9 +2318,15 @@ main().catch(console.error);`;
                                       </span>
                                     )}
                                   </div>
-                                  <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
-                                    <Phone className="w-3 h-3" />
-                                    {member.phone}
+                                  <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5 truncate">
+                                    <AtSign className="w-3 h-3 shrink-0" />
+                                    {member.discordUserId ? (
+                                      <span className="text-[#5865F2] font-semibold">
+                                        ID: {member.discordUserId}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">Discord ID 未設定</span>
+                                    )}
                                   </p>
                                 </div>
                               </div>
@@ -2226,12 +2334,10 @@ main().catch(console.error);`;
                               <div className="flex items-center gap-1">
                                 <button
                                   onClick={() => {
-                                    const split = splitPhoneForForm(member.phone);
                                     setEditingMemberId(member.id);
                                     setMemberForm({
                                       name: member.name,
-                                      countryCode: split.countryCode,
-                                      phone: split.localNumber
+                                      discordUserId: member.discordUserId || ''
                                     });
                                     setMemberFormError('');
                                   }}
@@ -2286,18 +2392,17 @@ main().catch(console.error);`;
             )}
 
             {/* ==============================================================
-                TAB 3: SMS通知・リマインダーセンター
+                TAB 3: Discord通知・リマインダーセンター
             ============================================================== */}
-            {activeTab === 'sms' && (
+            {activeTab === 'notifications' && (
               <div className="space-y-6">
-                {/* 本日のリマインダー対象チェックパネル */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
                     <div>
                       <div className="flex items-center gap-2">
-                        <Bell className="w-5 h-5 text-indigo-600" />
+                        <Bell className="w-5 h-5 text-[#5865F2]" />
                         <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                          期日3日前・1日前 SMSリマインダーチェック
+                          期日3日前・1日前 Discordリマインダーチェック
                         </h2>
                       </div>
                       <p className="text-xs sm:text-sm text-slate-500 mt-1">
@@ -2307,16 +2412,16 @@ main().catch(console.error);`;
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                       <button
                         onClick={() => runReminderCheck(false)}
-                        disabled={isSendingSms || unsentReminderCount === 0}
-                        className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm shadow-sm transition-all flex items-center gap-2"
+                        disabled={isSendingNotice || unsentReminderCount === 0}
+                        className="px-4 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs sm:text-sm shadow-sm transition-all flex items-center gap-2"
                       >
                         <Send className="w-4 h-4" />
-                        未送信分をSMS送信 ({unsentReminderCount}件)
+                        未送信分をDiscord送信 ({unsentReminderCount}件)
                       </button>
                       {pendingReminders.length > 0 && unsentReminderCount === 0 && (
                         <button
                           onClick={() => runReminderCheck(true)}
-                          disabled={isSendingSms}
+                          disabled={isSendingNotice}
                           className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all flex items-center gap-2"
                         >
                           <RefreshCw className="w-4 h-4" />
@@ -2364,10 +2469,13 @@ main().catch(console.error);`;
                                 </span>
                               </div>
                               <p className="text-xs text-slate-600">
-                                未完了の送信先:{' '}
+                                未完了のメンション対象:{' '}
                                 <span className="font-semibold text-slate-800">
                                   {item.incompleteMembers
-                                    .map((m) => `${m.name} (${m.phone})`)
+                                    .map(
+                                      (m) =>
+                                        `${m.name}${m.discordUserId ? ' (ID登録済)' : ''}`
+                                    )
                                     .join('、')}
                                 </span>
                               </p>
@@ -2393,31 +2501,39 @@ main().catch(console.error);`;
                   )}
                 </div>
 
-                {/* SMS送信履歴ログ */}
+                {/* Discord通知履歴ログ */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
                   <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center gap-2">
-                      <MessageSquare className="w-5 h-5 text-indigo-600" />
+                      <MessageSquare className="w-5 h-5 text-[#5865F2]" />
                       <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                        SMS送信履歴（{smsLogs.length}件）
+                        Discord通知履歴（{notificationLogs.length}件）
                       </h2>
                     </div>
-                    <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
-                      {smsConfig.webhookUrl ? 'Webhook実送信モード' : 'アプリ内シミュレーションモード'}
+                    <span
+                      className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                        discordConfig.webhookUrl
+                          ? 'bg-[#5865F2]/10 text-[#5865F2]'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {discordConfig.webhookUrl ? 'Discord実送信モード' : 'プレビューモード（Webhook未設定）'}
                     </span>
                   </div>
 
-                  {smsLogs.length === 0 ? (
+                  {notificationLogs.length === 0 ? (
                     <div className="py-10 text-center text-slate-400">
-                      <Smartphone className="w-9 h-9 mx-auto mb-2 opacity-50" />
-                      <p className="text-sm font-semibold text-slate-600">まだSMS送信履歴がありません</p>
+                      <Hash className="w-9 h-9 mx-auto mb-2 opacity-50" />
+                      <p className="text-sm font-semibold text-slate-600">
+                        まだDiscord通知履歴がありません
+                      </p>
                       <p className="text-xs mt-1">
                         新しいタスクを作成するか、リマインダーを送信するとここに記録されます。
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-                      {smsLogs.map((log) => (
+                      {notificationLogs.map((log) => (
                         <div
                           key={log.id}
                           className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-white transition-colors"
@@ -2427,7 +2543,7 @@ main().catch(console.error);`;
                               <span
                                 className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
                                   log.type === 'NEW_TASK'
-                                    ? 'bg-indigo-100 text-indigo-700'
+                                    ? 'bg-[#5865F2]/15 text-[#5865F2]'
                                     : log.type === 'REMINDER_1D'
                                     ? 'bg-rose-100 text-rose-700'
                                     : 'bg-amber-100 text-amber-800'
@@ -2440,11 +2556,10 @@ main().catch(console.error);`;
                                   : '3日前リマインド'}
                               </span>
                               <span className="text-sm font-bold text-slate-800">
-                                {log.recipientName}
+                                {log.taskTitle}
                               </span>
-                              <span className="text-xs text-slate-500 flex items-center gap-1">
-                                <Phone className="w-3 h-3" />
-                                {log.recipientPhone}
+                              <span className="text-xs text-slate-500">
+                                対象: {log.recipientNames}
                               </span>
                             </div>
                             <span className="text-xs text-slate-400">
@@ -2455,7 +2570,15 @@ main().catch(console.error);`;
                             {log.message}
                           </p>
                           <div className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-500">
-                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                            <ShieldCheck
+                              className={`w-3.5 h-3.5 ${
+                                log.deliveryMode === 'discord_sent'
+                                  ? 'text-emerald-500'
+                                  : log.deliveryMode === 'discord_error'
+                                  ? 'text-rose-500'
+                                  : 'text-amber-500'
+                              }`}
+                            />
                             <span>{log.deliveryNote}</span>
                           </div>
                         </div>
@@ -2467,65 +2590,88 @@ main().catch(console.error);`;
             )}
 
             {/* ==============================================================
-                TAB 4: GitHub複数端末運用・実際のSMS自動送信連携設定
+                TAB 4: Discord Webhook 設定 & GitHub Actions 自動リマインド
             ============================================================== */}
             {activeTab === 'deploy' && (
               <div className="space-y-6">
-                {/* SMS Webhook 連携設定 */}
+                {/* Discord Webhook 連携設定 */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
                   <div className="flex items-center gap-2.5 mb-4">
-                    <div className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
+                    <div className="p-2 rounded-xl bg-[#5865F2] text-white">
                       <Settings className="w-5 h-5" />
                     </div>
                     <div>
                       <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                        実SMS送信 Webhook 連携設定
+                        Discord Webhook 連携設定（完全無料）
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Twilio Functions / Make / Zapier / GAS などのWebhook URLを登録すると、タスク作成時に実際のSMSを送信します。
+                        Discordチャンネルの「連携サービス ＞ ウェブフック」からURLをコピーして貼るだけで、タスク作成時に即座に通知が届きます。
                       </p>
                     </div>
                   </div>
 
-                  <form onSubmit={handleSaveSmsConfig} className="space-y-4">
+                  <form onSubmit={handleSaveDiscordConfig} className="space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div className="md:col-span-2">
                         <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                          SMS送信 Webhook URL（任意）
+                          Discord Webhook URL
                         </label>
                         <input
                           type="url"
                           value={webhookInput}
                           onChange={(e) => setWebhookInput(e.target.value)}
-                          placeholder="https://your-twilio-function.twil.io/send-sms"
+                          placeholder="https://discord.com/api/webhooks/1234567890/xxxxxxxx..."
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                          送信者ラベル
+                          Discord上の通知Bot名
                         </label>
                         <input
                           type="text"
-                          value={senderNameInput}
-                          onChange={(e) => setSenderNameInput(e.target.value)}
-                          placeholder="TeamSync"
+                          value={botNameInput}
+                          onChange={(e) => setBotNameInput(e.target.value)}
+                          placeholder="TeamSync Task"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
                     </div>
 
-                    <button
-                      type="submit"
-                      className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-sm transition-all flex items-center gap-2"
-                    >
-                      <Check className="w-4 h-4" />
-                      連携設定を保存
-                    </button>
+                    <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={mentionEveryoneInput}
+                        onChange={(e) => setMentionEveryoneInput(e.target.checked)}
+                        className="w-4 h-4 rounded text-[#5865F2] focus:ring-[#5865F2]"
+                      />
+                      <span className="text-xs sm:text-sm font-medium text-slate-700">
+                        「全員」対象のタスクを作成したとき、Discordで <code className="bg-slate-100 px-1.5 py-0.5 rounded font-bold">@everyone</code> メンションを付ける
+                      </span>
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        className="px-5 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold text-sm shadow-sm transition-all flex items-center gap-2"
+                      >
+                        <Check className="w-4 h-4" />
+                        連携設定を保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={sendTestDiscordMessage}
+                        disabled={isSendingNotice}
+                        className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <Send className="w-4 h-4" />
+                        Discordへテスト送信する
+                      </button>
+                    </div>
                   </form>
                 </div>
 
-                {/* GitHubを通じた複数端末運用ガイド */}
+                {/* GitHub Actions 毎日自動リマインドガイド */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-5">
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 rounded-xl bg-slate-900 text-white">
@@ -2533,34 +2679,34 @@ main().catch(console.error);`;
                     </div>
                     <div>
                       <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                        GitHubで複数端末共有 & 毎日自動リマインドする方法
+                        GitHub Actionsで毎朝自動リマインドする方法（完全無料）
                       </h2>
                       <p className="text-xs text-slate-500">
-                        GitHub Pagesでメンバー全員のスマホ・PCからアクセス可能にし、GitHub Actionsで毎朝自動でSMSリマインドを送信できます。
+                        下の2つのファイルをGitHubリポジトリに置くだけで、アプリを開いていなくても毎日メサ時間 朝9:00・日本時間 朝9:00に未完了者へ自動メンションが届きます。
                       </p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-indigo-600">STEP 1</span>
-                      <h3 className="text-sm font-bold text-slate-900">GitHub Pagesで公開</h3>
+                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 1</span>
+                      <h3 className="text-sm font-bold text-slate-900">Discord Webhookを作成</h3>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        本アプリのコードをGitHubリポジトリにプッシュし、Settings &gt; Pages を有効化すると、発行されたURLをメンバー各自のスマホ・PCでブックマークして利用できます。
+                        Discordチャンネルの歯車 ＞ 連携サービス ＞ ウェブフック ＞ 新しいウェブフックを作成し、URLを上のフォームに保存します。
                       </p>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-indigo-600">STEP 2</span>
-                      <h3 className="text-sm font-bold text-slate-900">SecretsにAPIキーを登録</h3>
+                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 2</span>
+                      <h3 className="text-sm font-bold text-slate-900">GitHub Secretsを2つ登録</h3>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        GitHubリポジトリの Settings &gt; Secrets に、Twilio（SMS送信）とFirebaseの認証情報を登録することで、ソースコードに秘密鍵を残さず安全に運用できます。
+                        リポジトリの Settings &gt; Secrets &gt; Actions に <code className="bg-slate-200 px-1 rounded">DISCORD_WEBHOOK_URL</code> と <code className="bg-slate-200 px-1 rounded">FIREBASE_SERVICE_ACCOUNT</code> を登録します。
                       </p>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-indigo-600">STEP 3</span>
-                      <h3 className="text-sm font-bold text-slate-900">毎朝9時に自動リマインド</h3>
+                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 3</span>
+                      <h3 className="text-sm font-bold text-slate-900">2ファイルを配置して公開</h3>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        下のGitHub Actionsワークフローを <code className="bg-slate-200 px-1 rounded">.github/workflows/sms-reminder.yml</code> に配置すると、ブラウザを閉じていても3日前・1日前に自動送信されます。
+                        下のYAMLとJSをリポジトリに追加してプッシュすれば完了。毎朝自動で未完了メンバーを抽出してDiscordへ通知します。
                       </p>
                     </div>
                   </div>
@@ -2569,7 +2715,7 @@ main().catch(console.error);`;
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
-                        .github/workflows/sms-reminder.yml
+                        .github/workflows/discord-reminder.yml
                       </span>
                       <button
                         onClick={() => copyToClipboard(githubActionsYaml, 'yaml')}
@@ -2635,13 +2781,13 @@ main().catch(console.error);`;
           { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
           { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
           {
-            id: 'sms',
-            label: 'SMS通知',
+            id: 'notifications',
+            label: 'Discord通知',
             icon: MessageSquare,
             badge: unsentReminderCount > 0 ? unsentReminderCount : null,
             badgeUrgent: unsentReminderCount > 0
           },
-          { id: 'deploy', label: 'GitHub', icon: GitBranch }
+          { id: 'deploy', label: '連携設定', icon: GitBranch }
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -2650,7 +2796,7 @@ main().catch(console.error);`;
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`relative flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition-colors ${
-                isActive ? 'text-indigo-600' : 'text-slate-500'
+                isActive ? 'text-[#5865F2]' : 'text-slate-500'
               }`}
             >
               <Icon className="w-5 h-5" />
@@ -2670,20 +2816,20 @@ main().catch(console.error);`;
       </nav>
 
       {/* ====================================================================
-          タスク作成 / 編集モーダル（要望④⑤⑥⑦）
+          タスク作成 / 編集モーダル
       ==================================================================== */}
       {isTaskModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg my-8 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg my-8 overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-extrabold text-slate-900">
                   {editingTask ? 'タスクを編集' : '新しいタスクを作成'}
                 </h2>
                 {!editingTask && (
-                  <p className="text-xs text-indigo-600 font-medium mt-0.5 flex items-center gap-1">
-                    <Smartphone className="w-3.5 h-3.5" />
-                    作成すると該当者へSMS通知が自動送信されます
+                  <p className="text-xs text-[#5865F2] font-medium mt-0.5 flex items-center gap-1">
+                    <Hash className="w-3.5 h-3.5" />
+                    作成するとDiscordチャンネルへ自動でメンション通知が届きます
                   </p>
                 )}
               </div>
@@ -2696,7 +2842,6 @@ main().catch(console.error);`;
             </div>
 
             <form onSubmit={handleSaveTask} className="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
-              {/* タイトル */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   タイトル <span className="text-rose-500">*</span>
@@ -2710,7 +2855,6 @@ main().catch(console.error);`;
                 />
               </div>
 
-              {/* 詳細 */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">詳細</label>
                 <textarea
@@ -2724,7 +2868,6 @@ main().catch(console.error);`;
                 />
               </div>
 
-              {/* リンク & 期限 */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -2757,7 +2900,7 @@ main().catch(console.error);`;
                 </div>
               </div>
 
-              {/* 期限の基準タイムゾーン選択（アリゾナ州メサ MST / 日本 JST） */}
+              {/* 期限の基準タイムゾーン選択 */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -2801,13 +2944,12 @@ main().catch(console.error);`;
                 </div>
               </div>
 
-              {/* 該当者選択（「全員」または個別メンバー選択） */}
+              {/* 該当者選択 */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-2">
                   該当者 <span className="text-rose-500">*</span>
                 </label>
 
-                {/* 全員オプション */}
                 <button
                   type="button"
                   onClick={() =>
@@ -2836,7 +2978,7 @@ main().catch(console.error);`;
                     <div>
                       <p className="text-sm font-bold">全員（メンバー全員が対象）</p>
                       <p className="text-[11px] opacity-75">
-                        登録中のメンバー {members.length}名全員にSMS通知・各自の完了管理を行います
+                        登録中のメンバー {members.length}名全員にDiscord通知・各自の完了管理を行います
                       </p>
                     </div>
                   </div>
@@ -2845,7 +2987,6 @@ main().catch(console.error);`;
                   )}
                 </button>
 
-                {/* 個別メンバー選択 */}
                 {members.length === 0 ? (
                   <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
                     メンバーが未登録です。「全員」のまま作成するか、メンバータブからメンバーを登録してください。
@@ -2906,10 +3047,10 @@ main().catch(console.error);`;
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-bold text-sm shadow-md shadow-indigo-200 transition-all flex items-center gap-2"
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#5865F2] to-violet-600 hover:from-[#4752C4] hover:to-violet-700 text-white font-bold text-sm shadow-md shadow-indigo-200 transition-all flex items-center gap-2"
                 >
                   {editingTask ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                  {editingTask ? '変更を保存' : '作成してSMS通知'}
+                  {editingTask ? '変更を保存' : '作成してDiscord通知'}
                 </button>
               </div>
             </form>
@@ -2918,7 +3059,7 @@ main().catch(console.error);`;
       )}
 
       {/* ====================================================================
-          削除確認モーダル（alert/confirmの代わり）
+          削除確認モーダル
       ==================================================================== */}
       {deleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
