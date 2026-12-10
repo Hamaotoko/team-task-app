@@ -1,0 +1,27 @@
+name: Daily Discord Task Reminder
+
+on:
+  schedule:
+    # アリゾナ州メサ時間 朝9:00 (MST UTC-7 = UTC 16:00) に実行
+    - cron: '0 16 * * *'
+    # 日本時間 朝9:00 (JST UTC+9 = UTC 0:00) に実行
+    - cron: '0 0 * * *'
+  workflow_dispatch: # GitHub画面から手動実行も可能
+
+jobs:
+  send-discord-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check tasks & send Discord reminders
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          npm install firebase-admin
+          node scripts/check-reminders.js
