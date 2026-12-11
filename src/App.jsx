@@ -491,18 +491,19 @@ export default function App() {
   // Discord Webhook 送信エンジン（ブラウザから直接送信可能・完全無料！）
   // --------------------------------------------------------------------------
   const dispatchDiscordNotification = useCallback(
-    async ({ type, task, recipients, mentionText, summaryText, embed }) => {
+    async ({ type, task, recipients, mentionText, summaryText, embed, overrideWebhookUrl }) => {
       const sentAt = new Date().toISOString();
-      const webhookUrl = discordConfig.webhookUrl?.trim();
+      const webhookUrl = (overrideWebhookUrl ?? discordConfig.webhookUrl)?.trim();
       let deliveryMode = 'simulation';
       let deliveryNote = 'アプリ内プレビューのみ（Discord Webhook URL 未設定）';
 
       if (webhookUrl) {
         try {
           // Bot名に禁止文字や長さ超過がないよう調整
-          const safeUsername = (discordConfig.botName || 'TeamSync Task')
-            .replace(/discord|clyde/gi, 'Team')
-            .slice(0, 75) || 'TeamSync Task';
+          const safeUsername =
+            (discordConfig.botName || 'TeamSync Task')
+              .replace(/discord|clyde/gi, 'Team')
+              .slice(0, 75) || 'TeamSync Task';
 
           const payload = {
             username: safeUsername,
@@ -578,7 +579,7 @@ export default function App() {
   );
 
   // --------------------------------------------------------------------------
-  // 期日3日前・1日前の未完了者リマインダー抽出
+  // 期日3日前・1日前の未完了者リマインダー抽出 & 送信
   // --------------------------------------------------------------------------
   const pendingReminders = useMemo(() => {
     const items = [];
@@ -606,29 +607,26 @@ export default function App() {
   }, [tasks, getIncompleteMembersForTask]);
 
   /**
-   * リマインダーをDiscordへ一括送信（未完了者のみにメンション）
+   * 抽出したリマインダー対象へDiscord通知を一括送信する
    */
-  const runReminderCheck = async (includeAlreadySent = false) => {
-    const targets = pendingReminders.filter((item) =>
-      includeAlreadySent ? true : !item.alreadySent
-    );
-
-    if (targets.length === 0) {
+  const runReminderCheck = async (forceResend = false) => {
+    const targetsToSend = pendingReminders.filter((item) => forceResend || !item.alreadySent);
+    if (targetsToSend.length === 0) {
       pushToast({
         variant: 'info',
         title: '送信対象のリマインダーはありません',
-        body: '現在、期日3日前または1日前で未完了・未送信のタスクはありません。'
+        body: '現在、未送信の3日前・1日前リマインドはありません。'
       });
       return;
     }
 
     setIsSendingNotice(true);
     try {
-      for (const item of targets) {
+      for (const item of targetsToSend) {
         const { task, daysLeft, reminderType, incompleteMembers } = item;
         const tzInfo = TIMEZONES[task.dueTimezone] || TIMEZONES[DEFAULT_TIMEZONE];
         const mentionText = incompleteMembers.map(formatMemberMention).join(' ');
-        const header =
+        const summaryText =
           daysLeft === 1
             ? '🚨 **【明日が期限です！】** 未完了のタスクがあります'
             : '⏰ **【期限3日前リマインド】** 未完了のタスクがあります';
@@ -646,54 +644,42 @@ export default function App() {
           }
         ];
         if (task.link) {
-          fields.push({
-            name: '🔗 関連リンク',
-            value: normalizeUrl(task.link),
-            inline: false
-          });
+          fields.push({ name: '🔗 関連リンク', value: normalizeUrl(task.link), inline: false });
         }
 
         const embed = {
           title: `📌 ${task.title}`,
-          description: task.description || '詳細はアプリをご確認ください。',
-          color: daysLeft === 1 ? 15158332 : 15105570, // 赤 or オレンジ
+          description: task.description || '詳細はタスク管理アプリをご確認ください。',
+          color: daysLeft === 1 ? 15158332 : 15105570,
           fields
         };
-        if (task.link) {
-          embed.url = normalizeUrl(task.link);
-        }
 
         await dispatchDiscordNotification({
           type: reminderType,
           task,
           recipients: incompleteMembers,
           mentionText,
-          summaryText: header,
+          summaryText,
           embed
         });
 
-        const updatePayload =
+        const flagPatch =
           daysLeft === 3
             ? { reminded3Days: true, reminded3DaysAt: new Date().toISOString() }
             : { reminded1Day: true, reminded1DayAt: new Date().toISOString() };
 
         if (isFirebaseConfigured && db && user) {
-          await updateDoc(
-            doc(db, 'artifacts', appId, 'public', 'data', 'tasks', task.id),
-            updatePayload
-          );
+          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'tasks', task.id), flagPatch);
         } else {
-          setTasks((prev) =>
-            prev.map((t) => (t.id === task.id ? { ...t, ...updatePayload } : t))
-          );
+          setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, ...flagPatch } : t)));
         }
       }
     } catch (err) {
-      console.error('Reminder dispatch error:', err);
+      console.error('Run reminder check error:', err);
       pushToast({
         variant: 'error',
-        title: 'リマインダー送信エラー',
-        body: '処理中にエラーが発生しました。'
+        title: 'リマインダー送信中にエラーが発生しました',
+        body: '時間をおいて再度お試しください。'
       });
     } finally {
       setIsSendingNotice(false);
@@ -701,62 +687,46 @@ export default function App() {
   };
 
   /**
-   * Discord Webhook のテスト送信
+   * Discord Webhook への接続テスト送信
    */
   const sendTestDiscordMessage = async () => {
-    const url = webhookInput.trim();
-    if (!url) {
+    const candidateUrl = (webhookInput || discordConfig.webhookUrl || '').trim();
+    if (!candidateUrl || !isValidDiscordWebhookUrl(candidateUrl)) {
       pushToast({
         variant: 'error',
-        title: 'Webhook URLが未入力です',
-        body: '先にDiscordのWebhook URLを貼り付けて「連携設定を保存」してください。'
+        title: '有効な Discord Webhook URL を入力してください',
+        body: '「https://discord.com/api/webhooks/...」から始まるURLを入力してからテスト送信してください。'
       });
       return;
     }
 
-    // 入力中のURLを反映してテスト送信
     setIsSendingNotice(true);
     try {
-      const safeUsername = (botNameInput || 'TeamSync Task')
-        .replace(/discord|clyde/gi, 'Team')
-        .slice(0, 75) || 'TeamSync Task';
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: safeUsername,
-          content: '✅ **TeamSync Task からのテスト通知です！**',
-          embeds: [
+      await dispatchDiscordNotification({
+        type: 'TEST',
+        task: { id: '', title: 'Discord連携テスト' },
+        recipients: [],
+        mentionText: '',
+        summaryText: '✅ **TeamSync Task からのテスト通知です！**',
+        embed: {
+          title: '🎉 Discord Webhook 連携に成功しました',
+          description:
+            'このチャンネルに新規タスク作成時の通知や、期限3日前・1日前の未完了リマインドが届きます。',
+          color: 3066993,
+          fields: [
             {
-              title: 'Discord連携が完了しました',
-              description:
-                'これから新しいタスクの作成時や、期限3日前・1日前の未完了リマインドがこのチャンネルへ届きます。',
-              color: 5763719 // 緑
+              name: '🇺🇸 メサ時間 (MST)',
+              value: `${getTodayDateString('America/Phoenix')} ${getCurrentTimeInZone('America/Phoenix')}`,
+              inline: true
+            },
+            {
+              name: '🇯🇵 日本時間 (JST)',
+              value: `${getTodayDateString('Asia/Tokyo')} ${getCurrentTimeInZone('Asia/Tokyo')}`,
+              inline: true
             }
           ]
-        })
-      });
-
-      if (response.ok) {
-        pushToast({
-          variant: 'success',
-          title: 'Discordへテスト送信しました！',
-          body: 'Discordチャンネルにメッセージが届いているか確認してみてください。'
-        });
-      } else {
-        pushToast({
-          variant: 'error',
-          title: `送信に失敗しました (HTTP ${response.status})`,
-          body: 'Webhook URLが途中で切れていないか確認してください。'
-        });
-      }
-    } catch (err) {
-      console.error('Test Discord webhook failed:', err);
-      pushToast({
-        variant: 'error',
-        title: '通信エラーが発生しました',
-        body: 'Webhook URLの形式（https://discord.com/api/webhooks/...）をご確認ください。'
+        },
+        overrideWebhookUrl: candidateUrl
       });
     } finally {
       setIsSendingNotice(false);
@@ -764,7 +734,7 @@ export default function App() {
   };
 
   // --------------------------------------------------------------------------
-  // メンバー CRUD 操作（名前 + DiscordユーザーID）
+  // メンバー登録・編集・削除
   // --------------------------------------------------------------------------
   const handleSaveMember = async (e) => {
     e.preventDefault();
@@ -772,69 +742,75 @@ export default function App() {
 
     const trimmedName = memberForm.name.trim();
     if (!trimmedName) {
-      setMemberFormError('メンバーの名前を入力してください。');
+      setMemberFormError('お名前を入力してください。');
       return;
     }
 
-    const parsedId = normalizeDiscordUserId(memberForm.discordUserId);
-    if (!parsedId.valid) {
+    const normalizedId = normalizeDiscordUserId(memberForm.discordUserId);
+    if (!normalizedId.valid) {
       setMemberFormError(
-        'DiscordユーザーIDは17〜20桁の数字で入力してください（空欄のままでも登録できます）。'
+        'Discord ユーザーIDは17〜20桁の数字（または <@ID> 形式）で入力してください。未入力でも登録できます。'
       );
       return;
     }
 
     try {
       if (editingMemberId) {
-        const payload = {
+        const updatePayload = {
           name: trimmedName,
-          discordUserId: parsedId.value
+          discordUserId: normalizedId.value
         };
+
         if (isFirebaseConfigured && db && user) {
           await updateDoc(
             doc(db, 'artifacts', appId, 'public', 'data', 'members', editingMemberId),
-            payload
+            updatePayload
           );
         } else {
           setMembers((prev) =>
-            prev.map((m) => (m.id === editingMemberId ? { ...m, ...payload } : m))
+            prev.map((m) => (m.id === editingMemberId ? { ...m, ...updatePayload } : m))
           );
         }
+
+        setEditingMemberId(null);
+        setMemberForm({ name: '', discordUserId: '' });
         pushToast({
           variant: 'success',
           title: 'メンバー情報を更新しました',
-          body: `${trimmedName}${parsedId.value ? '（メンション対応）' : ''}`
+          body: `${trimmedName} さんの情報を保存しました。`
         });
-        setEditingMemberId(null);
       } else {
-        const color = AVATAR_COLORS[members.length % AVATAR_COLORS.length];
         const newMember = {
           name: trimmedName,
-          discordUserId: parsedId.value,
-          color,
+          discordUserId: normalizedId.value,
+          color: AVATAR_COLORS[members.length % AVATAR_COLORS.length],
           createdAt: new Date().toISOString()
         };
+
+        let createdId = '';
         if (isFirebaseConfigured && db && user) {
-          const docRef = await addDoc(
-            collection(db, 'artifacts', appId, 'public', 'data', 'members'),
-            newMember
-          );
-          if (!currentMemberId) setCurrentMemberId(docRef.id);
+          const mCol = collection(db, 'artifacts', appId, 'public', 'data', 'members');
+          const ref = await addDoc(mCol, newMember);
+          createdId = ref.id;
         } else {
-          const id = `local-member-${Date.now()}`;
-          setMembers((prev) => [...prev, { id, ...newMember }]);
-          if (!currentMemberId) setCurrentMemberId(id);
+          createdId = `local-m-${Date.now()}`;
+          setMembers((prev) => [...prev, { id: createdId, ...newMember }]);
         }
+
+        if (!currentMemberId && createdId) {
+          setCurrentMemberId(createdId);
+        }
+
+        setMemberForm({ name: '', discordUserId: '' });
         pushToast({
           variant: 'success',
-          title: '新しいメンバーを登録しました',
-          body: `${trimmedName}さんを追加しました。`
+          title: 'メンバーを登録しました',
+          body: `${trimmedName} さんをグループに追加しました。`
         });
       }
-      setMemberForm({ name: '', discordUserId: '' });
     } catch (err) {
       console.error('Save member error:', err);
-      setMemberFormError('保存に失敗しました。通信状況を確認してください。');
+      setMemberFormError('保存に失敗しました。通信状況をご確認ください。');
     }
   };
 
@@ -845,11 +821,19 @@ export default function App() {
       } else {
         setMembers((prev) => prev.filter((m) => m.id !== memberId));
       }
-      if (currentMemberId === memberId) setCurrentMemberId('');
+
+      if (currentMemberId === memberId) {
+        setCurrentMemberId('');
+      }
+      if (editingMemberId === memberId) {
+        setEditingMemberId(null);
+        setMemberForm({ name: '', discordUserId: '' });
+      }
+
       pushToast({
         variant: 'info',
         title: 'メンバーを削除しました',
-        body: 'グループメンバーリストから削除されました。'
+        body: 'メンバーリストから削除されました。'
       });
     } catch (err) {
       console.error('Delete member error:', err);
@@ -857,10 +841,11 @@ export default function App() {
   };
 
   // --------------------------------------------------------------------------
-  // タスク CRUD 操作 & 作成時 Discord 通知
+  // タスク作成・編集モーダル操作 & 保存
   // --------------------------------------------------------------------------
   const openCreateTaskModal = () => {
     setEditingTask(null);
+    setTaskFormError('');
     setTaskForm({
       title: '',
       description: '',
@@ -870,32 +855,30 @@ export default function App() {
       assigneeType: 'ALL',
       assigneeIds: []
     });
-    setTaskFormError('');
     setIsTaskModalOpen(true);
   };
 
   const openEditTaskModal = (task) => {
     setEditingTask(task);
-    const tz = TIMEZONES[task.dueTimezone] ? task.dueTimezone : DEFAULT_TIMEZONE;
+    setTaskFormError('');
     setTaskForm({
       title: task.title || '',
       description: task.description || '',
       link: task.link || '',
-      dueDate: task.dueDate || getTodayDateString(tz),
-      dueTimezone: tz,
+      dueDate: task.dueDate || getOffsetDateString(3, DEFAULT_TIMEZONE),
+      dueTimezone: task.dueTimezone || DEFAULT_TIMEZONE,
       assigneeType: task.assigneeType || 'ALL',
       assigneeIds: Array.isArray(task.assigneeIds) ? task.assigneeIds : []
     });
-    setTaskFormError('');
     setIsTaskModalOpen(true);
   };
 
   const toggleFormAssignee = (memberId) => {
     setTaskForm((prev) => {
-      const exists = prev.assigneeIds.includes(memberId);
-      const nextIds = exists
-        ? prev.assigneeIds.filter((id) => id !== memberId)
-        : [...prev.assigneeIds, memberId];
+      const currentIds = prev.assigneeType === 'SPECIFIC' ? prev.assigneeIds : [];
+      const nextIds = currentIds.includes(memberId)
+        ? currentIds.filter((id) => id !== memberId)
+        : [...currentIds, memberId];
       return {
         ...prev,
         assigneeType: 'SPECIFIC',
@@ -908,13 +891,13 @@ export default function App() {
     e.preventDefault();
     setTaskFormError('');
 
-    const title = taskForm.title.trim();
-    if (!title) {
-      setTaskFormError('タスクのタイトルを入力してください。');
+    const trimmedTitle = taskForm.title.trim();
+    if (!trimmedTitle) {
+      setTaskFormError('タイトルを入力してください。');
       return;
     }
     if (!taskForm.dueDate) {
-      setTaskFormError('期限を設定してください。');
+      setTaskFormError('期限日を選択してください。');
       return;
     }
     if (taskForm.assigneeType === 'SPECIFIC' && taskForm.assigneeIds.length === 0) {
@@ -922,28 +905,24 @@ export default function App() {
       return;
     }
 
-    const creator = members.find((m) => m.id === currentMemberId);
-    const createdByName = creator ? creator.name : 'グループメンバー';
-    const selectedTimezone = TIMEZONES[taskForm.dueTimezone]
-      ? taskForm.dueTimezone
-      : DEFAULT_TIMEZONE;
+    const basePayload = {
+      title: trimmedTitle,
+      description: taskForm.description.trim(),
+      link: taskForm.link.trim(),
+      dueDate: taskForm.dueDate,
+      dueTimezone: taskForm.dueTimezone || DEFAULT_TIMEZONE,
+      assigneeType: taskForm.assigneeType,
+      assigneeIds: taskForm.assigneeType === 'ALL' ? [] : taskForm.assigneeIds
+    };
 
     try {
       if (editingTask) {
-        const dueDateChanged =
-          editingTask.dueDate !== taskForm.dueDate ||
-          (editingTask.dueTimezone || DEFAULT_TIMEZONE) !== selectedTimezone;
-        const updatePayload = {
-          title,
-          description: taskForm.description.trim(),
-          link: taskForm.link.trim(),
-          dueDate: taskForm.dueDate,
-          dueTimezone: selectedTimezone,
-          assigneeType: taskForm.assigneeType,
-          assigneeIds: taskForm.assigneeType === 'ALL' ? [] : taskForm.assigneeIds,
-          updatedAt: new Date().toISOString(),
-          ...(dueDateChanged ? { reminded3Days: false, reminded1Day: false } : {})
-        };
+        const dueChanged =
+          editingTask.dueDate !== basePayload.dueDate ||
+          (editingTask.dueTimezone || DEFAULT_TIMEZONE) !== basePayload.dueTimezone;
+        const updatePayload = dueChanged
+          ? { ...basePayload, reminded3Days: false, reminded1Day: false }
+          : basePayload;
 
         if (isFirebaseConfigured && db && user) {
           await updateDoc(
@@ -956,24 +935,21 @@ export default function App() {
           );
         }
 
+        setIsTaskModalOpen(false);
+        setEditingTask(null);
         pushToast({
           variant: 'success',
           title: 'タスクを更新しました',
-          body: `「${title}」の変更を保存しました。`
+          body: `「${trimmedTitle}」の変更を保存しました。`
         });
       } else {
-        // 新規タスク作成 → Discord へ即時通知
-        const newTaskData = {
-          title,
-          description: taskForm.description.trim(),
-          link: taskForm.link.trim(),
-          dueDate: taskForm.dueDate,
-          dueTimezone: selectedTimezone,
-          assigneeType: taskForm.assigneeType,
-          assigneeIds: taskForm.assigneeType === 'ALL' ? [] : taskForm.assigneeIds,
+        const creator = members.find((m) => m.id === currentMemberId);
+        const creatorName = creator ? creator.name : 'メンバー';
+        const newTaskPayload = {
+          ...basePayload,
           completedBy: [],
           manualCompleted: false,
-          createdBy: createdByName,
+          createdBy: creatorName,
           createdAt: new Date().toISOString(),
           reminded3Days: false,
           reminded1Day: false
@@ -981,88 +957,110 @@ export default function App() {
 
         let createdTaskId = '';
         if (isFirebaseConfigured && db && user) {
-          const docRef = await addDoc(
-            collection(db, 'artifacts', appId, 'public', 'data', 'tasks'),
-            newTaskData
-          );
-          createdTaskId = docRef.id;
+          const tCol = collection(db, 'artifacts', appId, 'public', 'data', 'tasks');
+          const ref = await addDoc(tCol, newTaskPayload);
+          createdTaskId = ref.id;
         } else {
-          createdTaskId = `local-task-${Date.now()}`;
-          setTasks((prev) => [{ id: createdTaskId, ...newTaskData }, ...prev]);
+          createdTaskId = `local-t-${Date.now()}`;
+          setTasks((prev) => [{ id: createdTaskId, ...newTaskPayload }, ...prev]);
         }
 
-        const recipients =
-          newTaskData.assigneeType === 'ALL'
-            ? members
-            : members.filter((m) => newTaskData.assigneeIds.includes(m.id));
+        setIsTaskModalOpen(false);
 
-        const assigneeLabel =
-          newTaskData.assigneeType === 'ALL'
-            ? '全員'
-            : recipients.map((r) => r.name).join('・') || '指定メンバー';
+        const createdTask = { id: createdTaskId, ...newTaskPayload };
+        const targetMembers =
+          createdTask.assigneeType === 'ALL'
+            ? members
+            : members.filter((m) => createdTask.assigneeIds.includes(m.id));
+        const tzInfo = TIMEZONES[createdTask.dueTimezone] || TIMEZONES[DEFAULT_TIMEZONE];
 
         const mentionText =
-          newTaskData.assigneeType === 'ALL' && discordConfig.mentionEveryoneOnAll
-            ? '@everyone'
-            : recipients.map(formatMemberMention).join(' ');
+          createdTask.assigneeType === 'ALL'
+            ? discordConfig.mentionEveryoneOnAll
+              ? '@everyone'
+              : targetMembers.map(formatMemberMention).join(' ')
+            : targetMembers.map(formatMemberMention).join(' ');
 
-        const tzInfo = TIMEZONES[selectedTimezone] || TIMEZONES[DEFAULT_TIMEZONE];
         const fields = [
           {
             name: '📅 期限',
-            value: `${newTaskData.dueDate} (${tzInfo.flag} ${tzInfo.shortLabel})`,
+            value: `${createdTask.dueDate} (${tzInfo.flag} ${tzInfo.shortLabel})`,
             inline: true
           },
           {
             name: '👥 該当者',
-            value: assigneeLabel,
+            value:
+              createdTask.assigneeType === 'ALL'
+                ? '全員'
+                : targetMembers.map((m) => m.name).join('、') || '指定なし',
             inline: true
           },
           {
             name: '✍️ 作成者',
-            value: createdByName,
+            value: creatorName,
             inline: true
           }
         ];
-        if (newTaskData.link) {
+        if (createdTask.link) {
           fields.push({
             name: '🔗 関連リンク',
-            value: normalizeUrl(newTaskData.link),
+            value: normalizeUrl(createdTask.link),
             inline: false
           });
         }
 
-        const embed = {
-          title: `🆕 ${title}`,
-          description: newTaskData.description || '（詳細メモなし）',
-          color: 5793266, // Discord Blurple (#5865F2)
-          fields
-        };
-        if (newTaskData.link) {
-          embed.url = normalizeUrl(newTaskData.link);
-        }
-
         await dispatchDiscordNotification({
           type: 'NEW_TASK',
-          task: { id: createdTaskId, ...newTaskData },
-          recipients,
+          task: createdTask,
+          recipients: targetMembers,
           mentionText,
-          summaryText: `📢 **新しいタスクが追加されました！**`,
-          embed
+          summaryText: '✨ **新しいタスクが追加されました！**',
+          embed: {
+            title: `📌 ${createdTask.title}`,
+            description: createdTask.description || '詳細はタスク管理アプリをご確認ください。',
+            color: 5793266,
+            fields
+          }
         });
       }
-
-      setIsTaskModalOpen(false);
     } catch (err) {
       console.error('Save task error:', err);
-      setTaskFormError('タスクの保存に失敗しました。もう一度お試しください。');
+      setTaskFormError('タスクの保存中にエラーが発生しました。');
     }
   };
 
   /**
-   * 特定メンバーの完了ステータスを切り替える
+   * 特定メンバーの完了ステータスを切り替える（誤操作防止のため本人のみ許可）
    */
   const toggleMemberTaskCompletion = async (task, memberId) => {
+    if (!currentMemberId) {
+      pushToast({
+        variant: 'info',
+        title: '操作者を選択してください',
+        body: '画面右上のメニューからご自身の名前を選ぶと、自分の完了ステータスを変更できます。'
+      });
+      return;
+    }
+
+    if (memberId !== currentMemberId) {
+      pushToast({
+        variant: 'error',
+        title: '他のメンバーのステータスは変更できません',
+        body: '誤操作防止のため、ご自身の完了ステータスのみ変更できます。'
+      });
+      return;
+    }
+
+    const targets = getTargetMembersForTask(task);
+    if (!targets.some((m) => m.id === memberId)) {
+      pushToast({
+        variant: 'info',
+        title: '担当外のタスクです',
+        body: 'あなたが該当者に含まれていないタスクのため、完了チェックはできません。'
+      });
+      return;
+    }
+
     const currentCompleted = Array.isArray(task.completedBy) ? task.completedBy : [];
     const nextCompleted = currentCompleted.includes(memberId)
       ? currentCompleted.filter((id) => id !== memberId)
@@ -1084,26 +1082,39 @@ export default function App() {
   };
 
   /**
-   * タスク全体の完了状態を一括切り替えする
+   * タスク左側のチェックボタン押下時の処理（全員一括変更を廃止し、自分の分のみ切り替える）
    */
-  const toggleEntireTaskCompletion = async (task) => {
+  const handleTaskLeftCheckClick = async (task) => {
     const targets = getTargetMembersForTask(task);
-    const fullyDone = isTaskFullyCompleted(task);
-
-    const payload =
-      targets.length === 0
-        ? { manualCompleted: !fullyDone }
-        : { completedBy: fullyDone ? [] : targets.map((m) => m.id) };
-
-    try {
-      if (isFirebaseConfigured && db && user) {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'tasks', task.id), payload);
-      } else {
-        setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, ...payload } : t)));
+    // メンバー未登録時の手動タスクのみ従来通り切り替え
+    if (targets.length === 0) {
+      const nextManual = !Boolean(task.manualCompleted);
+      try {
+        if (isFirebaseConfigured && db && user) {
+          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'tasks', task.id), {
+            manualCompleted: nextManual
+          });
+        } else {
+          setTasks((prev) =>
+            prev.map((t) => (t.id === task.id ? { ...t, manualCompleted: nextManual } : t))
+          );
+        }
+      } catch (err) {
+        console.error('Toggle manual task error:', err);
       }
-    } catch (err) {
-      console.error('Toggle full task error:', err);
+      return;
     }
+
+    if (!currentMemberId) {
+      pushToast({
+        variant: 'info',
+        title: '操作者を選択してください',
+        body: '誤操作防止のため、画面右上の「操作者」からご自身の名前を選ぶと自分の完了チェックを付けられます。'
+      });
+      return;
+    }
+
+    await toggleMemberTaskCompletion(task, currentMemberId);
   };
 
   const handleDeleteTask = async (taskId) => {
@@ -1173,9 +1184,24 @@ export default function App() {
   // --------------------------------------------------------------------------
   const loadDemoData = async () => {
     const demoMembers = [
-      { name: '佐藤 健太', discordUserId: '', color: AVATAR_COLORS[0], createdAt: new Date().toISOString() },
-      { name: '鈴木 美咲', discordUserId: '', color: AVATAR_COLORS[1], createdAt: new Date().toISOString() },
-      { name: '高橋 翔太', discordUserId: '', color: AVATAR_COLORS[2], createdAt: new Date().toISOString() }
+      {
+        name: '佐藤 健太',
+        discordUserId: '',
+        color: AVATAR_COLORS[0],
+        createdAt: new Date().toISOString()
+      },
+      {
+        name: '鈴木 美咲',
+        discordUserId: '',
+        color: AVATAR_COLORS[1],
+        createdAt: new Date().toISOString()
+      },
+      {
+        name: '高橋 翔太',
+        discordUserId: '',
+        color: AVATAR_COLORS[2],
+        createdAt: new Date().toISOString()
+      }
     ];
 
     try {
@@ -1212,7 +1238,8 @@ export default function App() {
         },
         {
           title: 'デザイン案の最終レビューと承認',
-          description: 'トップページとモバイル画面のUIデザインを確認し、修正点をコメントしてください。',
+          description:
+            'トップページとモバイル画面のUIデザインを確認し、修正点をコメントしてください。',
           link: 'https://github.com',
           dueDate: getOffsetDateString(3, 'Asia/Tokyo'),
           dueTimezone: 'Asia/Tokyo',
@@ -1322,7 +1349,14 @@ export default function App() {
 
       return true;
     });
-  }, [tasks, statusFilter, searchQuery, currentMemberId, isTaskFullyCompleted, getTargetMembersForTask]);
+  }, [
+    tasks,
+    statusFilter,
+    searchQuery,
+    currentMemberId,
+    isTaskFullyCompleted,
+    getTargetMembersForTask
+  ]);
 
   const copyToClipboard = (text, key) => {
     try {
@@ -1373,7 +1407,7 @@ jobs:
           node scripts/check-reminders.js`;
 
   const reminderScriptJs = `// scripts/check-reminders.js (GitHub Actionsから毎日無料実行・Discord通知版)
-const admin = require('firebase-admin');
+import admin from 'firebase-admin';
 
 admin.initializeApp({
   credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT))
@@ -1828,6 +1862,16 @@ main().catch(err => {
                   </div>
                 )}
 
+                {/* 操作者がゲスト状態の場合の誤操作防止ガイド */}
+                {!currentMemberId && members.length > 0 && (
+                  <div className="bg-indigo-50/80 border border-indigo-200/80 rounded-2xl px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm text-indigo-900">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>
+                      誤操作防止のため、自分のタスクに完了チェックを付けるには<strong>画面右上の「操作者」</strong>からご自身の名前を選択してください。
+                    </span>
+                  </div>
+                )}
+
                 {/* 統計サマリーカード */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                   <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
@@ -1946,21 +1990,59 @@ main().catch(err => {
                         >
                           <div className="p-4 sm:p-5">
                             <div className="flex items-start gap-3.5">
-                              <button
-                                onClick={() => toggleEntireTaskCompletion(task)}
-                                title={fullyDone ? '未完了に戻す' : '全員分を完了にする'}
-                                className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${
-                                  fullyDone
-                                    ? 'text-emerald-500'
-                                    : 'text-slate-300 hover:text-indigo-500'
-                                }`}
-                              >
-                                {fullyDone ? (
-                                  <CheckCircle2 className="w-6 h-6" />
-                                ) : (
-                                  <Circle className="w-6 h-6" />
-                                )}
-                              </button>
+                              {targets.length === 0 || isCurrentMemberAssigned ? (
+                                <button
+                                  onClick={() => handleTaskLeftCheckClick(task)}
+                                  title={
+                                    targets.length === 0
+                                      ? fullyDone
+                                        ? '未完了に戻す'
+                                        : '完了にする'
+                                      : isCurrentMemberDone
+                                      ? '自分の完了を取り消す'
+                                      : '自分の分を完了にする'
+                                  }
+                                  className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${
+                                    (targets.length === 0 ? fullyDone : isCurrentMemberDone)
+                                      ? 'text-emerald-500 hover:text-emerald-600'
+                                      : 'text-slate-300 hover:text-indigo-500'
+                                  }`}
+                                >
+                                  {(targets.length === 0 ? fullyDone : isCurrentMemberDone) ? (
+                                    <CheckCircle2 className="w-6 h-6" />
+                                  ) : (
+                                    <Circle className="w-6 h-6" />
+                                  )}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!currentMemberId) {
+                                      handleTaskLeftCheckClick(task);
+                                    }
+                                  }}
+                                  disabled={Boolean(currentMemberId)}
+                                  title={
+                                    !currentMemberId
+                                      ? '右上で自分の名前を選択すると完了チェックできます'
+                                      : fullyDone
+                                      ? '全員完了済み（自分は担当外）'
+                                      : '進行中（自分は担当外のため変更不可）'
+                                  }
+                                  className={`mt-0.5 shrink-0 ${
+                                    currentMemberId
+                                      ? 'cursor-default opacity-75'
+                                      : 'cursor-pointer hover:opacity-80'
+                                  } ${fullyDone ? 'text-emerald-500' : 'text-slate-200'}`}
+                                >
+                                  {fullyDone ? (
+                                    <CheckCircle2 className="w-6 h-6" />
+                                  ) : (
+                                    <Circle className="w-6 h-6" />
+                                  )}
+                                </button>
+                              )}
 
                               <div className="flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2 mb-1.5">
@@ -2046,19 +2128,9 @@ main().catch(err => {
                                     </span>
                                     {targets.map((member) => {
                                       const isDone = completedBy.includes(member.id);
-                                      return (
-                                        <button
-                                          key={member.id}
-                                          onClick={() =>
-                                            toggleMemberTaskCompletion(task, member.id)
-                                          }
-                                          title={`${member.name}の完了ステータスを切り替え`}
-                                          className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-semibold border transition-all ${
-                                            isDone
-                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                              : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40'
-                                          }`}
-                                        >
+                                      const isSelf = currentMemberId === member.id;
+                                      const chipContent = (
+                                        <>
                                           <span
                                             className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
                                               isDone
@@ -2073,7 +2145,43 @@ main().catch(err => {
                                             )}
                                           </span>
                                           <span>{member.name}</span>
-                                        </button>
+                                          {isSelf && (
+                                            <span className="text-[10px] opacity-75">(自分)</span>
+                                          )}
+                                        </>
+                                      );
+
+                                      if (isSelf) {
+                                        return (
+                                          <button
+                                            key={member.id}
+                                            onClick={() =>
+                                              toggleMemberTaskCompletion(task, member.id)
+                                            }
+                                            title="クリックで自分の完了ステータスを切り替え"
+                                            className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-bold border transition-all ring-2 ring-offset-1 ${
+                                              isDone
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 ring-emerald-200 hover:bg-emerald-100'
+                                                : 'bg-indigo-50/70 text-indigo-800 border-indigo-300 ring-indigo-200 hover:bg-indigo-100'
+                                            }`}
+                                          >
+                                            {chipContent}
+                                          </button>
+                                        );
+                                      }
+
+                                      return (
+                                        <span
+                                          key={member.id}
+                                          title={`${member.name}（${isDone ? '完了' : '未完了'}・他のメンバーのため変更不可）`}
+                                          className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-medium border select-none cursor-default ${
+                                            isDone
+                                              ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/80'
+                                              : 'bg-slate-50 text-slate-500 border-slate-200/80'
+                                          }`}
+                                        >
+                                          {chipContent}
+                                        </span>
                                       );
                                     })}
                                   </div>
@@ -2517,7 +2625,9 @@ main().catch(err => {
                           : 'bg-slate-100 text-slate-600'
                       }`}
                     >
-                      {discordConfig.webhookUrl ? 'Discord実送信モード' : 'プレビューモード（Webhook未設定）'}
+                      {discordConfig.webhookUrl
+                        ? 'Discord実送信モード'
+                        : 'プレビューモード（Webhook未設定）'}
                     </span>
                   </div>
 
@@ -2546,6 +2656,8 @@ main().catch(err => {
                                     ? 'bg-[#5865F2]/15 text-[#5865F2]'
                                     : log.type === 'REMINDER_1D'
                                     ? 'bg-rose-100 text-rose-700'
+                                    : log.type === 'TEST'
+                                    ? 'bg-emerald-100 text-emerald-700'
                                     : 'bg-amber-100 text-amber-800'
                                 }`}
                               >
@@ -2553,6 +2665,8 @@ main().catch(err => {
                                   ? '新規タスク通知'
                                   : log.type === 'REMINDER_1D'
                                   ? '1日前リマインド'
+                                  : log.type === 'TEST'
+                                  ? 'テスト通知'
                                   : '3日前リマインド'}
                               </span>
                               <span className="text-sm font-bold text-slate-800">
@@ -2646,7 +2760,11 @@ main().catch(err => {
                         className="w-4 h-4 rounded text-[#5865F2] focus:ring-[#5865F2]"
                       />
                       <span className="text-xs sm:text-sm font-medium text-slate-700">
-                        「全員」対象のタスクを作成したとき、Discordで <code className="bg-slate-100 px-1.5 py-0.5 rounded font-bold">@everyone</code> メンションを付ける
+                        「全員」対象のタスクを作成したとき、Discordで{' '}
+                        <code className="bg-slate-100 px-1.5 py-0.5 rounded font-bold">
+                          @everyone
+                        </code>{' '}
+                        メンションを付ける
                       </span>
                     </label>
 
@@ -2699,7 +2817,10 @@ main().catch(err => {
                       <span className="text-xs font-extrabold text-[#5865F2]">STEP 2</span>
                       <h3 className="text-sm font-bold text-slate-900">GitHub Secretsを2つ登録</h3>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        リポジトリの Settings &gt; Secrets &gt; Actions に <code className="bg-slate-200 px-1 rounded">DISCORD_WEBHOOK_URL</code> と <code className="bg-slate-200 px-1 rounded">FIREBASE_SERVICE_ACCOUNT</code> を登録します。
+                        リポジトリの Settings &gt; Secrets &gt; Actions に{' '}
+                        <code className="bg-slate-200 px-1 rounded">DISCORD_WEBHOOK_URL</code> と{' '}
+                        <code className="bg-slate-200 px-1 rounded">FIREBASE_SERVICE_ACCOUNT</code>{' '}
+                        を登録します。
                       </p>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
@@ -2918,9 +3039,7 @@ main().catch(err => {
                       <button
                         key={tz.id}
                         type="button"
-                        onClick={() =>
-                          setTaskForm((prev) => ({ ...prev, dueTimezone: tz.id }))
-                        }
+                        onClick={() => setTaskForm((prev) => ({ ...prev, dueTimezone: tz.id }))}
                         className={`px-3.5 py-2.5 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
                           isSelected
                             ? 'border-indigo-600 bg-indigo-50/70 text-indigo-900'
@@ -3074,7 +3193,8 @@ main().catch(err => {
               </div>
             </div>
             <p className="text-sm text-slate-700">
-              「<strong className="text-slate-900">{deleteConfirm.label}</strong>」を削除してもよろしいですか？
+              「<strong className="text-slate-900">{deleteConfirm.label}</strong>
+              」を削除してもよろしいですか？
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
