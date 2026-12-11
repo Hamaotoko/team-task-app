@@ -272,9 +272,11 @@ export default function App() {
   const [notificationLogs, setNotificationLogs] = useState([]);
   const [discordConfig, setDiscordConfig] = useState({
     webhookUrl: '',
-    botName: 'TeamSync Task',
+    botName: '2508 Task Manager',
     mentionEveryoneOnAll: true
   });
+  // 左上のアプリアイコン画像読み込み失敗時（プレビュー環境等）のフォールバック制御
+  const [iconLoadFailed, setIconLoadFailed] = useState(false);
 
   // UI状態
   const [isAdminMode] = useState(() => {
@@ -285,7 +287,7 @@ export default function App() {
       return false;
     }
   });
-  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'my-tasks' | 'members' | 'notifications' | 'deploy'
+  const [activeTab, setActiveTab] = useState('my-tasks'); // 'tasks' | 'my-tasks' | 'members' | 'notifications' | 'deploy'
   const [showAllTasksArchive, setShowAllTasksArchive] = useState(false);
   const [showMyTaskArchive, setShowMyTaskArchive] = useState(false);
   const [currentMemberId, setCurrentMemberId] = useState(() => {
@@ -328,7 +330,7 @@ export default function App() {
 
   // Discord設定フォームの一時状態
   const [webhookInput, setWebhookInput] = useState('');
-  const [botNameInput, setBotNameInput] = useState('TeamSync Task');
+  const [botNameInput, setBotNameInput] = useState('2508 Task Manager');
   const [mentionEveryoneInput, setMentionEveryoneInput] = useState(true);
 
   // --------------------------------------------------------------------------
@@ -434,7 +436,7 @@ export default function App() {
           const data = snap.data();
           setDiscordConfig((prev) => ({ ...prev, ...data }));
           setWebhookInput(data.webhookUrl || '');
-          setBotNameInput(data.botName || 'TeamSync Task');
+          setBotNameInput(data.botName || '2508 Task Manager');
           setMentionEveryoneInput(data.mentionEveryoneOnAll !== false);
         }
       },
@@ -475,7 +477,7 @@ export default function App() {
   // 通常モード時は管理タブを開けないようにガードする
   useEffect(() => {
     if (!isAdminMode && (activeTab === 'notifications' || activeTab === 'deploy')) {
-      setActiveTab('tasks');
+      setActiveTab('my-tasks');
     }
   }, [isAdminMode, activeTab]);
 
@@ -525,9 +527,9 @@ export default function App() {
       if (webhookUrl) {
         try {
           const safeUsername =
-            (discordConfig.botName || 'TeamSync Task')
+            (discordConfig.botName || '2508 Task Manager')
               .replace(/discord|clyde/gi, 'Team')
-              .slice(0, 75) || 'TeamSync Task';
+              .slice(0, 75) || '2508 Task Manager';
 
           const payload = {
             username: safeUsername,
@@ -731,7 +733,7 @@ export default function App() {
         task: { id: '', title: 'Discord連携テスト' },
         recipients: [],
         mentionText: '',
-        summaryText: '✅ **TeamSync Task からのテスト通知です！**',
+        summaryText: '✅ **2508 Task Manager からのテスト通知です！**',
         embed: {
           title: '🎉 Discord Webhook 連携に成功しました',
           description:
@@ -1175,7 +1177,7 @@ export default function App() {
 
     const payload = {
       webhookUrl: trimmedUrl,
-      botName: botNameInput.trim() || 'TeamSync Task',
+      botName: botNameInput.trim() || '2508 Task Manager',
       mentionEveryoneOnAll: mentionEveryoneInput,
       updatedAt: new Date().toISOString()
     };
@@ -1554,7 +1556,7 @@ async function main() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: 'TeamSync Task',
+        username: '2508 Task Manager',
         content: \`\${mentions}\\n\${header}\`,
         embeds: [{
           title: \`📌 \${task.title}\`,
@@ -2004,14 +2006,64 @@ main().catch(err => {
       ==================================================================== */}
       <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-lg border-b border-slate-200/80">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          {/* ブランドロゴ */}
+          {/* ブランドロゴ（public/apple-touch-icon.png を読み込み、未配置環境では飛行機×チェックSVGを表示） */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#5865F2] to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-200 shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl overflow-hidden shadow-md shadow-indigo-200 shrink-0 bg-gradient-to-tr from-[#0B1D4A] via-[#1D4ED8] to-[#38BDF8]">
+              {!iconLoadFailed ? (
+                <img
+                  src="./apple-touch-icon.png?v=2"
+                  alt="2508 Task Manager"
+                  onError={() => setIconLoadFailed(true)}
+                  className="w-full h-full object-cover block"
+                />
+              ) : (
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 512 512"
+                  className="w-full h-full block"
+                  aria-label="2508 Task Manager"
+                >
+                  <defs>
+                    <linearGradient id="navIconBg" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#0B1D4A" />
+                      <stop offset="52%" stopColor="#1D4ED8" />
+                      <stop offset="100%" stopColor="#38BDF8" />
+                    </linearGradient>
+                    <linearGradient id="navIconCheck" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#34D399" />
+                      <stop offset="100%" stopColor="#FFFFFF" />
+                    </linearGradient>
+                  </defs>
+                  <rect width="512" height="512" fill="url(#navIconBg)" />
+                  <circle
+                    cx="256"
+                    cy="256"
+                    r="196"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.22)"
+                    strokeWidth="6"
+                    strokeDasharray="16 16"
+                  />
+                  <path
+                    d="M 106 276 L 204 374 L 360 176"
+                    fill="none"
+                    stroke="url(#navIconCheck)"
+                    strokeWidth="38"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <g transform="translate(384, 146) rotate(39) scale(1.25)">
+                    <path
+                      d="M 0 -58 C 6 -58 10 -46 10 -32 L 10 -12 L 56 16 C 60 18 60 24 55 26 L 10 14 L 10 38 L 27 50 C 30 52 29 56 25 56 L 0 49 L -25 56 C -29 56 -30 52 -27 50 L -10 38 L -10 14 L -55 26 C -60 24 -60 18 -56 16 L -10 -12 L -10 -32 C -10 -46 -6 -58 0 -58 Z"
+                      fill="#FFFFFF"
+                    />
+                  </g>
+                </svg>
+              )}
             </div>
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate">
-                TeamSync Task
+                2508 Task Manager
               </h1>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                 <span
@@ -2040,7 +2092,6 @@ main().catch(err => {
           {/* デスクトップタブ */}
           <nav className="hidden md:flex items-center bg-slate-100/90 p-1 rounded-xl border border-slate-200/60">
             {[
-              { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
               {
                 id: 'my-tasks',
                 label: 'マイタスク',
@@ -2048,6 +2099,7 @@ main().catch(err => {
                 badge: currentMemberId ? myTasksData.incomplete.length : null,
                 badgeUrgent: myTasksData.urgentCount > 0
               },
+              { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
               { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
               ...(isAdminMode
                 ? [
@@ -3199,7 +3251,7 @@ main().catch(err => {
                         管理者モードで表示中です
                       </p>
                       <p className="text-xs text-amber-800">
-                        通常のURLで開いたメンバーには「タスク」「マイタスク」「メンバー」の3タブのみが表示されます。この管理者URLはご自身だけでブックマークしてください。
+                        通常のURLで開いたメンバーには「マイタスク」「タスク」「メンバー」の3タブのみが表示されます。この管理者URLはご自身だけでブックマークしてください。
                       </p>
                     </div>
                   </div>
@@ -3260,7 +3312,7 @@ main().catch(err => {
                           type="text"
                           value={botNameInput}
                           onChange={(e) => setBotNameInput(e.target.value)}
-                          placeholder="TeamSync Task"
+                          placeholder="2508 Task Manager"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
@@ -3384,7 +3436,6 @@ main().catch(err => {
       ==================================================================== */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-lg border-t border-slate-200 px-2 py-1.5 flex items-center justify-around">
         {[
-          { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
           {
             id: 'my-tasks',
             label: 'マイタスク',
@@ -3392,6 +3443,7 @@ main().catch(err => {
             badge: currentMemberId ? myTasksData.incomplete.length : null,
             badgeUrgent: myTasksData.urgentCount > 0
           },
+          { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
           { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
           ...(isAdminMode
             ? [
