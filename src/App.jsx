@@ -66,6 +66,14 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const isFirebaseConfigured = true;
 
+
+// ============================================================================
+// 管理者モード設定（URLの末尾に ?admin=合言葉 を付けて開くと管理タブが表示されます）
+// 例: https://ユーザー名.github.io/team-task-app/?admin=m32508
+// ※お好みの英数字の合言葉に変更してお使いください
+// ============================================================================
+const ADMIN_SECRET_KEY = 'm32508';
+
 // ============================================================================
 // ユーティリティ関数群
 // ============================================================================
@@ -269,7 +277,17 @@ export default function App() {
   });
 
   // UI状態
-  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'members' | 'notifications' | 'deploy'
+  const [isAdminMode] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('admin') === ADMIN_SECRET_KEY;
+    } catch {
+      return false;
+    }
+  });
+  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'my-tasks' | 'members' | 'notifications' | 'deploy'
+  const [showAllTasksArchive, setShowAllTasksArchive] = useState(false);
+  const [showMyTaskArchive, setShowMyTaskArchive] = useState(false);
   const [currentMemberId, setCurrentMemberId] = useState(() => {
     try {
       return localStorage.getItem(CURRENT_MEMBER_STORAGE_KEY) || '';
@@ -278,7 +296,7 @@ export default function App() {
     }
   });
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'incomplete' | 'completed' | 'mine' | 'urgent'
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'urgent' | 'mine'
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
 
   // モーダル状態
@@ -454,6 +472,13 @@ export default function App() {
     }
   }, [members, membersLoaded, currentMemberId]);
 
+  // 通常モード時は管理タブを開けないようにガードする
+  useEffect(() => {
+    if (!isAdminMode && (activeTab === 'notifications' || activeTab === 'deploy')) {
+      setActiveTab('tasks');
+    }
+  }, [isAdminMode, activeTab]);
+
   // --------------------------------------------------------------------------
   // タスク担当者・完了状態の計算ヘルパー
   // --------------------------------------------------------------------------
@@ -499,7 +524,6 @@ export default function App() {
 
       if (webhookUrl) {
         try {
-          // Bot名に禁止文字や長さ超過がないよう調整
           const safeUsername =
             (discordConfig.botName || 'TeamSync Task')
               .replace(/discord|clyde/gi, 'Team')
@@ -1086,7 +1110,6 @@ export default function App() {
    */
   const handleTaskLeftCheckClick = async (task) => {
     const targets = getTargetMembersForTask(task);
-    // メンバー未登録時の手動タスクのみ従来通り切り替え
     if (targets.length === 0) {
       const nextManual = !Boolean(task.manualCompleted);
       try {
@@ -1313,42 +1336,92 @@ export default function App() {
     });
 
     return {
-      total: tasks.length,
+      // 全員が完了したタスクは総タスク数にカウントしない
+      total: incomplete,
       completed,
       incomplete,
       urgent
     };
   }, [tasks, isTaskFullyCompleted]);
 
-  const filteredTasks = useMemo(() => {
-    return tasks.filter((task) => {
-      const done = isTaskFullyCompleted(task);
-      const days = getDaysUntilDue(task.dueDate, task.dueTimezone || DEFAULT_TIMEZONE);
+  // 操作者（マイタスク）専用の未完了・完了アーカイブデータ
+  const currentMember = useMemo(
+    () => members.find((m) => m.id === currentMemberId) || null,
+    [members, currentMemberId]
+  );
 
-      if (statusFilter === 'incomplete' && done) return false;
-      if (statusFilter === 'completed' && !done) return false;
-      if (statusFilter === 'urgent' && (done || days === null || days > 3)) return false;
-      if (statusFilter === 'mine' && currentMemberId) {
-        const isAssigned =
-          task.assigneeType === 'ALL' ||
-          (Array.isArray(task.assigneeIds) && task.assigneeIds.includes(currentMemberId));
-        if (!isAssigned) return false;
+  const myTasksData = useMemo(() => {
+    if (!currentMemberId) {
+      return { incomplete: [], completed: [], urgentCount: 0 };
+    }
+    const incomplete = [];
+    const completed = [];
+    let urgentCount = 0;
+
+    tasks.forEach((task) => {
+      const isAssigned =
+        task.assigneeType === 'ALL' ||
+        (Array.isArray(task.assigneeIds) && task.assigneeIds.includes(currentMemberId));
+      if (!isAssigned) return;
+
+      const isSelfDone =
+        Array.isArray(task.completedBy) && task.completedBy.includes(currentMemberId);
+
+      if (isSelfDone) {
+        completed.push(task);
+      } else {
+        incomplete.push(task);
+        const days = getDaysUntilDue(task.dueDate, task.dueTimezone || DEFAULT_TIMEZONE);
+        if (days !== null && days <= 3) {
+          urgentCount++;
+        }
       }
+    });
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchTitle = (task.title || '').toLowerCase().includes(q);
-        const matchDesc = (task.description || '').toLowerCase().includes(q);
+    return { incomplete, completed, urgentCount };
+  }, [tasks, currentMemberId]);
+
+  // タスクタブ用：進行中タスク一覧と全員完了アーカイブに分離してフィルタリング
+  const { activeTasks: filteredActiveTasks, archivedTasks: filteredArchivedTasks } = useMemo(() => {
+    const activeTasks = [];
+    const archivedTasks = [];
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+
+    tasks.forEach((task) => {
+      if (normalizedQuery) {
+        const matchTitle = (task.title || '').toLowerCase().includes(normalizedQuery);
+        const matchDesc = (task.description || '').toLowerCase().includes(normalizedQuery);
         const targetNames = getTargetMembersForTask(task)
           .map((m) => m.name.toLowerCase())
           .join(' ');
         const matchAssignee =
-          targetNames.includes(q) || (task.assigneeType === 'ALL' && '全員'.includes(q));
-        if (!matchTitle && !matchDesc && !matchAssignee) return false;
+          targetNames.includes(normalizedQuery) ||
+          (task.assigneeType === 'ALL' && '全員'.includes(normalizedQuery));
+        if (!matchTitle && !matchDesc && !matchAssignee) return;
       }
 
-      return true;
+      if (statusFilter === 'mine' && currentMemberId) {
+        const isAssigned =
+          task.assigneeType === 'ALL' ||
+          (Array.isArray(task.assigneeIds) && task.assigneeIds.includes(currentMemberId));
+        if (!isAssigned) return;
+      }
+
+      const done = isTaskFullyCompleted(task);
+      if (done) {
+        archivedTasks.push(task);
+        return;
+      }
+
+      if (statusFilter === 'urgent') {
+        const days = getDaysUntilDue(task.dueDate, task.dueTimezone || DEFAULT_TIMEZONE);
+        if (days === null || days > 3) return;
+      }
+
+      activeTasks.push(task);
     });
+
+    return { activeTasks, archivedTasks };
   }, [
     tasks,
     statusFilter,
@@ -1569,6 +1642,284 @@ main().catch(err => {
 
   const unsentReminderCount = pendingReminders.filter((r) => !r.alreadySent).length;
 
+  /**
+   * タスクタブ用のタスクカード描画ヘルパー（進行中リスト・全員完了アーカイブ共通）
+   */
+  const renderTaskCard = (task) => {
+    const targets = getTargetMembersForTask(task);
+    const completedBy = Array.isArray(task.completedBy) ? task.completedBy : [];
+    const completedCount = targets.filter((m) => completedBy.includes(m.id)).length;
+    const fullyDone = isTaskFullyCompleted(task);
+    const isExpanded = Boolean(expandedTaskIds[task.id]);
+    const progressPercent =
+      targets.length > 0
+        ? Math.round((completedCount / targets.length) * 100)
+        : fullyDone
+        ? 100
+        : 0;
+
+    const isCurrentMemberAssigned =
+      currentMemberId && targets.some((m) => m.id === currentMemberId);
+    const isCurrentMemberDone = currentMemberId && completedBy.includes(currentMemberId);
+
+    return (
+      <div
+        key={task.id}
+        className={`bg-white rounded-2xl border transition-all duration-200 ${
+          fullyDone
+            ? 'border-slate-200/80 bg-white/90 opacity-85 hover:opacity-100'
+            : 'border-slate-200/90 shadow-sm hover:shadow-md hover:border-indigo-200'
+        }`}
+      >
+        <div className="p-4 sm:p-5">
+          <div className="flex items-start gap-3.5">
+            {targets.length === 0 || isCurrentMemberAssigned ? (
+              <button
+                onClick={() => handleTaskLeftCheckClick(task)}
+                title={
+                  targets.length === 0
+                    ? fullyDone
+                      ? '未完了に戻す'
+                      : '完了にする'
+                    : isCurrentMemberDone
+                    ? '自分の完了を取り消す'
+                    : '自分の分を完了にする'
+                }
+                className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${
+                  (targets.length === 0 ? fullyDone : isCurrentMemberDone)
+                    ? 'text-emerald-500 hover:text-emerald-600'
+                    : 'text-slate-300 hover:text-indigo-500'
+                }`}
+              >
+                {(targets.length === 0 ? fullyDone : isCurrentMemberDone) ? (
+                  <CheckCircle2 className="w-6 h-6" />
+                ) : (
+                  <Circle className="w-6 h-6" />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentMemberId) {
+                    handleTaskLeftCheckClick(task);
+                  }
+                }}
+                disabled={Boolean(currentMemberId)}
+                title={
+                  !currentMemberId
+                    ? '右上で自分の名前を選択すると完了チェックできます'
+                    : fullyDone
+                    ? '全員完了済み（自分は担当外）'
+                    : '進行中（自分は担当外のため変更不可）'
+                }
+                className={`mt-0.5 shrink-0 ${
+                  currentMemberId ? 'cursor-default opacity-75' : 'cursor-pointer hover:opacity-80'
+                } ${fullyDone ? 'text-emerald-500' : 'text-slate-200'}`}
+              >
+                {fullyDone ? (
+                  <CheckCircle2 className="w-6 h-6" />
+                ) : (
+                  <Circle className="w-6 h-6" />
+                )}
+              </button>
+            )}
+
+            <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                {renderDueDateBadge(task.dueDate, fullyDone, task.dueTimezone)}
+                {task.assigneeType === 'ALL' ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    <Users className="w-3.5 h-3.5" />
+                    全員対象
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                    <UserCheck className="w-3.5 h-3.5" />
+                    担当 {targets.length}名
+                  </span>
+                )}
+                {(task.reminded3Days || task.reminded1Day) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#5865F2]/10 text-[#5865F2] border border-[#5865F2]/25">
+                    <MessageSquare className="w-3 h-3" />
+                    {task.reminded1Day ? '1日前通知済' : '3日前通知済'}
+                  </span>
+                )}
+              </div>
+
+              <h3
+                className={`text-base sm:text-lg font-bold leading-snug break-words ${
+                  fullyDone ? 'line-through text-slate-400' : 'text-slate-900'
+                }`}
+              >
+                {task.title}
+              </h3>
+
+              {task.description && (
+                <p className="text-sm text-slate-600 mt-1.5 whitespace-pre-line leading-relaxed">
+                  {task.description}
+                </p>
+              )}
+
+              {task.link && (
+                <div className="mt-2.5">
+                  <a
+                    href={normalizeUrl(task.link)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-indigo-600 hover:text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/70 px-3 py-1.5 rounded-lg transition-colors max-w-full"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{task.link}</span>
+                  </a>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => openEditTaskModal(task)}
+                className="p-2 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                title="編集"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() =>
+                  setDeleteConfirm({
+                    type: 'task',
+                    id: task.id,
+                    label: task.title
+                  })
+                }
+                className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                title="削除"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {targets.length > 0 && (
+            <div className="mt-4 pt-3.5 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-500 mr-1">
+                    担当進捗 ({completedCount}/{targets.length}):
+                  </span>
+                  {targets.map((member) => {
+                    const isDone = completedBy.includes(member.id);
+                    const isSelf = currentMemberId === member.id;
+                    const chipContent = (
+                      <>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
+                            isDone ? 'bg-emerald-500' : member.color || 'bg-indigo-500'
+                          }`}
+                        >
+                          {isDone ? <Check className="w-3 h-3" /> : member.name.slice(0, 1)}
+                        </span>
+                        <span>{member.name}</span>
+                        {isSelf && <span className="text-[10px] opacity-75">(自分)</span>}
+                      </>
+                    );
+
+                    if (isSelf) {
+                      return (
+                        <button
+                          key={member.id}
+                          onClick={() => toggleMemberTaskCompletion(task, member.id)}
+                          title="クリックで自分の完了ステータスを切り替え"
+                          className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-bold border transition-all ring-2 ring-offset-1 ${
+                            isDone
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300 ring-emerald-200 hover:bg-emerald-100'
+                              : 'bg-indigo-50/70 text-indigo-800 border-indigo-300 ring-indigo-200 hover:bg-indigo-100'
+                          }`}
+                        >
+                          {chipContent}
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <span
+                        key={member.id}
+                        title={`${member.name}（${isDone ? '完了' : '未完了'}・他のメンバーのため変更不可）`}
+                        className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-medium border select-none cursor-default ${
+                          isDone
+                            ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/80'
+                            : 'bg-slate-50 text-slate-500 border-slate-200/80'
+                        }`}
+                      >
+                        {chipContent}
+                      </span>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  {isCurrentMemberAssigned && (
+                    <button
+                      onClick={() => toggleMemberTaskCompletion(task, currentMemberId)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                        isCurrentMemberDone
+                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                          : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {isCurrentMemberDone ? '自分は完了済み' : '自分を完了にする'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      setExpandedTaskIds((prev) => ({
+                        ...prev,
+                        [task.id]: !prev[task.id]
+                      }))
+                    }
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                    title="詳細情報"
+                  >
+                    {isExpanded ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-2.5 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    progressPercent === 100 ? 'bg-emerald-500' : 'bg-indigo-500'
+                  }`}
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+
+              {isExpanded && (
+                <div className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500 flex flex-wrap gap-x-6 gap-y-1.5">
+                  <span>作成者: {task.createdBy || 'メンバー'}</span>
+                  <span>作成日時: {formatDateTime(task.createdAt)}</span>
+                  <span>
+                    未完了リマインド対象:{' '}
+                    {getIncompleteMembersForTask(task).length > 0
+                      ? getIncompleteMembersForTask(task)
+                          .map((m) => `${m.name}${m.discordUserId ? ' (メンション有)' : ''}`)
+                          .join('、')
+                      : 'なし（全員完了）'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   // ==========================================================================
   // レンダリング
   // ==========================================================================
@@ -1671,7 +2022,13 @@ main().catch(err => {
                 <span className="truncate">
                   {isFirebaseConfigured && user ? '複数端末リアルタイム同期中' : 'ローカルプレビュー'}
                 </span>
-                {discordConfig.webhookUrl && (
+                {isAdminMode && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                    <ShieldCheck className="w-3 h-3" />
+                    管理者モード
+                  </span>
+                )}
+                {isAdminMode && discordConfig.webhookUrl && (
                   <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#5865F2]/10 text-[#5865F2] font-bold">
                     Discord連携中
                   </span>
@@ -1684,15 +2041,26 @@ main().catch(err => {
           <nav className="hidden md:flex items-center bg-slate-100/90 p-1 rounded-xl border border-slate-200/60">
             {[
               { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
-              { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
               {
-                id: 'notifications',
-                label: 'Discord・リマインド',
-                icon: MessageSquare,
-                badge: unsentReminderCount > 0 ? unsentReminderCount : null,
-                badgeUrgent: unsentReminderCount > 0
+                id: 'my-tasks',
+                label: 'マイタスク',
+                icon: UserCheck,
+                badge: currentMemberId ? myTasksData.incomplete.length : null,
+                badgeUrgent: myTasksData.urgentCount > 0
               },
-              { id: 'deploy', label: '連携・設定', icon: GitBranch }
+              { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
+              ...(isAdminMode
+                ? [
+                    {
+                      id: 'notifications',
+                      label: 'Discord・リマインド',
+                      icon: MessageSquare,
+                      badge: unsentReminderCount > 0 ? unsentReminderCount : null,
+                      badgeUrgent: unsentReminderCount > 0
+                    },
+                    { id: 'deploy', label: '連携・設定', icon: GitBranch }
+                  ]
+                : [])
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1774,8 +2142,8 @@ main().catch(err => {
             ============================================================== */}
             {activeTab === 'tasks' && (
               <div className="space-y-6">
-                {/* Discord Webhook 未設定時の案内バー */}
-                {!discordConfig.webhookUrl && (
+                {/* Discord Webhook 未設定時の案内バー（管理者モードのみ表示） */}
+                {isAdminMode && !discordConfig.webhookUrl && (
                   <div className="bg-[#5865F2]/10 border border-[#5865F2]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-start sm:items-center gap-3">
                       <div className="p-2 rounded-xl bg-[#5865F2] text-white shrink-0">
@@ -1835,8 +2203,8 @@ main().catch(err => {
                   </div>
                 )}
 
-                {/* リマインダー対象タスクがある場合のクイック通知バー */}
-                {unsentReminderCount > 0 && (
+                {/* リマインダー対象タスクがある場合のクイック通知バー（管理者モードのみ表示） */}
+                {isAdminMode && unsentReminderCount > 0 && (
                   <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-start sm:items-center gap-3">
                       <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
@@ -1872,18 +2240,17 @@ main().catch(err => {
                   </div>
                 )}
 
-                {/* 統計サマリーカード */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                {/* 統計サマリーカード（全員完了済みは総タスクにカウントしない） */}
+                <div className="grid grid-cols-3 gap-3 sm:gap-4">
                   <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
-                    <p className="text-xs font-semibold text-slate-500">総タスク</p>
-                    <p className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
-                      {stats.total}
+                    <p className="text-xs font-semibold text-indigo-600">
+                      総タスク{' '}
+                      <span className="hidden sm:inline text-slate-400 font-medium">
+                        （全員完了除く）
+                      </span>
                     </p>
-                  </div>
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
-                    <p className="text-xs font-semibold text-indigo-600">進行中（未完了）</p>
                     <p className="text-2xl sm:text-3xl font-extrabold text-indigo-700 mt-1">
-                      {stats.incomplete}
+                      {stats.total}
                     </p>
                   </div>
                   <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
@@ -1893,7 +2260,7 @@ main().catch(err => {
                     </p>
                   </div>
                   <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
-                    <p className="text-xs font-semibold text-emerald-600">完了済み</p>
+                    <p className="text-xs font-semibold text-emerald-600">全員完了アーカイブ</p>
                     <p className="text-2xl sm:text-3xl font-extrabold text-emerald-600 mt-1">
                       {stats.completed}
                     </p>
@@ -1917,10 +2284,8 @@ main().catch(err => {
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
                       {[
                         { id: 'all', label: 'すべて' },
-                        { id: 'incomplete', label: '未完了' },
                         { id: 'urgent', label: '期限間近' },
-                        ...(currentMemberId ? [{ id: 'mine', label: '自分の担当' }] : []),
-                        { id: 'completed', label: '完了' }
+                        ...(currentMemberId ? [{ id: 'mine', label: '自分の担当' }] : [])
                       ].map((f) => (
                         <button
                           key={f.id}
@@ -1946,314 +2311,429 @@ main().catch(err => {
                   </button>
                 </div>
 
-                {/* タスクカードリスト */}
-                {filteredTasks.length === 0 ? (
+                {/* 進行中タスクカードリスト */}
+                {filteredActiveTasks.length === 0 ? (
                   <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-12 text-center">
                     <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
                       <CheckCircle2 className="w-6 h-6" />
                     </div>
-                    <p className="text-base font-bold text-slate-700">表示できるタスクがありません</p>
+                    <p className="text-base font-bold text-slate-700">
+                      {stats.completed > 0 && statusFilter === 'all' && !searchQuery.trim()
+                        ? '進行中のタスクはありません！'
+                        : '表示できる進行中のタスクがありません'}
+                    </p>
                     <p className="text-sm text-slate-500 mt-1">
-                      「新しいタスクを追加」ボタンからタスクを作成しましょう。
+                      {stats.completed > 0 && statusFilter === 'all' && !searchQuery.trim()
+                        ? 'すべてのタスクが全員完了しています（下のアーカイブから確認できます）。'
+                        : '「新しいタスクを追加」ボタンからタスクを作成しましょう。'}
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-3.5">
-                    {filteredTasks.map((task) => {
-                      const targets = getTargetMembersForTask(task);
-                      const completedBy = Array.isArray(task.completedBy) ? task.completedBy : [];
-                      const completedCount = targets.filter((m) =>
-                        completedBy.includes(m.id)
-                      ).length;
-                      const fullyDone = isTaskFullyCompleted(task);
-                      const isExpanded = Boolean(expandedTaskIds[task.id]);
-                      const progressPercent =
-                        targets.length > 0
-                          ? Math.round((completedCount / targets.length) * 100)
-                          : fullyDone
-                          ? 100
-                          : 0;
+                    {filteredActiveTasks.map((task) => renderTaskCard(task))}
+                  </div>
+                )}
 
-                      const isCurrentMemberAssigned =
-                        currentMemberId && targets.some((m) => m.id === currentMemberId);
-                      const isCurrentMemberDone =
-                        currentMemberId && completedBy.includes(currentMemberId);
+                {/* 下部：全員完了済みアーカイブ（折りたたみで隠せる） */}
+                <div className="pt-2">
+                  <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-sm">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTasksArchive((prev) => !prev)}
+                      className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors text-left"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
+                          <CheckCircle2 className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <span className="text-sm font-extrabold text-slate-700">
+                            全員完了済みアーカイブ
+                          </span>
+                          <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600">
+                            {filteredArchivedTasks.length}件
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                        <span>{showAllTasksArchive ? '隠す' : '表示する'}</span>
+                        {showAllTasksArchive ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </div>
+                    </button>
 
-                      return (
+                    {showAllTasksArchive && (
+                      <div className="border-t border-slate-100 p-4 sm:p-5 bg-slate-50/60 space-y-3">
+                        {filteredArchivedTasks.length === 0 ? (
+                          <p className="text-xs sm:text-sm text-slate-400 text-center py-4">
+                            全員が完了したアーカイブタスクはまだありません。
+                          </p>
+                        ) : (
+                          filteredArchivedTasks.map((task) => renderTaskCard(task))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==============================================================
+                TAB 1.5: マイタスク（操作者の未完了タスク＋折りたたみ完了アーカイブ）
+            ============================================================== */}
+            {activeTab === 'my-tasks' && (
+              <div className="space-y-6">
+                {!currentMember ? (
+                  /* 操作者未選択時のクイック選択カード */
+                  <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 sm:p-10 text-center space-y-5">
+                    <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+                      <UserCheck className="w-7 h-7" />
+                    </div>
+                    <div className="space-y-1.5 max-w-md mx-auto">
+                      <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                        ご自身の名前を選択してください
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                        操作者を選ぶと、自分が担当している未完了タスクだけが表示されます（一度選ぶとこの端末に記憶されます）。
+                      </p>
+                    </div>
+
+                    {members.length === 0 ? (
+                      <button
+                        onClick={() => setActiveTab('members')}
+                        className="px-5 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold text-sm shadow-sm transition-all inline-flex items-center gap-2"
+                      >
+                        <Users className="w-4 h-4" />
+                        メンバータブで名前を登録する
+                      </button>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 max-w-xl mx-auto pt-1">
+                        {members.map((member) => (
+                          <button
+                            key={member.id}
+                            onClick={() => setCurrentMemberId(member.id)}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-slate-800 hover:text-indigo-700 font-bold text-sm transition-all shadow-sm"
+                          >
+                            <span
+                              className={`w-6 h-6 rounded-full ${
+                                member.color || 'bg-indigo-500'
+                              } text-white text-xs font-bold flex items-center justify-center`}
+                            >
+                              {member.name.slice(0, 1)}
+                            </span>
+                            {member.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* マイタスク ヘッダーサマリー */}
+                    <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-3.5">
                         <div
-                          key={task.id}
-                          className={`bg-white rounded-2xl border transition-all duration-200 ${
-                            fullyDone
-                              ? 'border-slate-200/80 bg-slate-50/50 opacity-85'
-                              : 'border-slate-200/90 shadow-sm hover:shadow-md hover:border-indigo-200'
-                          }`}
+                          className={`w-12 h-12 rounded-2xl ${
+                            currentMember.color || 'bg-indigo-500'
+                          } text-white font-extrabold text-lg flex items-center justify-center shrink-0 shadow-sm`}
                         >
-                          <div className="p-4 sm:p-5">
-                            <div className="flex items-start gap-3.5">
-                              {targets.length === 0 || isCurrentMemberAssigned ? (
-                                <button
-                                  onClick={() => handleTaskLeftCheckClick(task)}
-                                  title={
-                                    targets.length === 0
-                                      ? fullyDone
-                                        ? '未完了に戻す'
-                                        : '完了にする'
-                                      : isCurrentMemberDone
-                                      ? '自分の完了を取り消す'
-                                      : '自分の分を完了にする'
-                                  }
-                                  className={`mt-0.5 shrink-0 transition-transform active:scale-90 ${
-                                    (targets.length === 0 ? fullyDone : isCurrentMemberDone)
-                                      ? 'text-emerald-500 hover:text-emerald-600'
-                                      : 'text-slate-300 hover:text-indigo-500'
-                                  }`}
-                                >
-                                  {(targets.length === 0 ? fullyDone : isCurrentMemberDone) ? (
-                                    <CheckCircle2 className="w-6 h-6" />
-                                  ) : (
-                                    <Circle className="w-6 h-6" />
-                                  )}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!currentMemberId) {
-                                      handleTaskLeftCheckClick(task);
+                          {currentMember.name.slice(0, 1)}
+                        </div>
+                        <div>
+                          <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                            {currentMember.name} さんのマイタスク
+                          </h2>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-0.5">
+                            <span>
+                              未完了:{' '}
+                              <strong className="text-indigo-600">
+                                {myTasksData.incomplete.length}件
+                              </strong>
+                            </span>
+                            {myTasksData.urgentCount > 0 && (
+                              <span>
+                                期限3日以内・超過:{' '}
+                                <strong className="text-amber-600">
+                                  {myTasksData.urgentCount}件
+                                </strong>
+                              </span>
+                            )}
+                            <span>
+                              完了アーカイブ:{' '}
+                              <strong className="text-emerald-600">
+                                {myTasksData.completed.length}件
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={openCreateTaskModal}
+                        className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#5865F2] to-violet-600 hover:from-[#4752C4] hover:to-violet-700 text-white font-bold text-xs sm:text-sm shadow-sm transition-all flex items-center justify-center gap-2 shrink-0"
+                      >
+                        <Plus className="w-4 h-4" />
+                        新しいタスクを追加
+                      </button>
+                    </div>
+
+                    {/* 未完了のマイタスク一覧 */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className="text-sm font-extrabold text-slate-700 flex items-center gap-2">
+                          <Clock className="w-4 h-4 text-indigo-500" />
+                          未完了のタスク（{myTasksData.incomplete.length}件）
+                        </h3>
+                        <span className="text-xs text-slate-400">期限が近い順</span>
+                      </div>
+
+                      {myTasksData.incomplete.length === 0 ? (
+                        <div className="bg-white rounded-3xl border border-dashed border-emerald-300 bg-emerald-50/30 p-10 text-center">
+                          <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-3">
+                            <Sparkles className="w-6 h-6" />
+                          </div>
+                          <p className="text-base font-bold text-slate-800">
+                            未完了のタスクはありません！
+                          </p>
+                          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                            担当しているタスクはすべて完了しています。おつかれさまでした！
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {myTasksData.incomplete.map((task) => {
+                            const targets = getTargetMembersForTask(task);
+                            const completedBy = Array.isArray(task.completedBy)
+                              ? task.completedBy
+                              : [];
+                            const completedCount = targets.filter((m) =>
+                              completedBy.includes(m.id)
+                            ).length;
+
+                            return (
+                              <div
+                                key={task.id}
+                                className="bg-white rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-md hover:border-indigo-200 transition-all p-4 sm:p-5"
+                              >
+                                <div className="flex items-start gap-3.5">
+                                  <button
+                                    onClick={() =>
+                                      toggleMemberTaskCompletion(task, currentMember.id)
                                     }
-                                  }}
-                                  disabled={Boolean(currentMemberId)}
-                                  title={
-                                    !currentMemberId
-                                      ? '右上で自分の名前を選択すると完了チェックできます'
-                                      : fullyDone
-                                      ? '全員完了済み（自分は担当外）'
-                                      : '進行中（自分は担当外のため変更不可）'
-                                  }
-                                  className={`mt-0.5 shrink-0 ${
-                                    currentMemberId
-                                      ? 'cursor-default opacity-75'
-                                      : 'cursor-pointer hover:opacity-80'
-                                  } ${fullyDone ? 'text-emerald-500' : 'text-slate-200'}`}
-                                >
-                                  {fullyDone ? (
-                                    <CheckCircle2 className="w-6 h-6" />
-                                  ) : (
+                                    title="自分の分を完了にしてアーカイブへ移す"
+                                    className="mt-0.5 shrink-0 text-slate-300 hover:text-emerald-500 transition-all active:scale-90"
+                                  >
                                     <Circle className="w-6 h-6" />
-                                  )}
-                                </button>
-                              )}
+                                  </button>
 
-                              <div className="flex-1 min-w-0">
-                                <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                                  {renderDueDateBadge(task.dueDate, fullyDone, task.dueTimezone)}
-                                  {task.assigneeType === 'ALL' ? (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                      <Users className="w-3.5 h-3.5" />
-                                      全員対象
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                                      <UserCheck className="w-3.5 h-3.5" />
-                                      担当 {targets.length}名
-                                    </span>
-                                  )}
-                                  {(task.reminded3Days || task.reminded1Day) && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#5865F2]/10 text-[#5865F2] border border-[#5865F2]/25">
-                                      <MessageSquare className="w-3 h-3" />
-                                      {task.reminded1Day ? '1日前通知済' : '3日前通知済'}
-                                    </span>
-                                  )}
-                                </div>
-
-                                <h3
-                                  className={`text-base sm:text-lg font-bold leading-snug break-words ${
-                                    fullyDone ? 'line-through text-slate-400' : 'text-slate-900'
-                                  }`}
-                                >
-                                  {task.title}
-                                </h3>
-
-                                {task.description && (
-                                  <p className="text-sm text-slate-600 mt-1.5 whitespace-pre-line leading-relaxed">
-                                    {task.description}
-                                  </p>
-                                )}
-
-                                {task.link && (
-                                  <div className="mt-2.5">
-                                    <a
-                                      href={normalizeUrl(task.link)}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-indigo-600 hover:text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/70 px-3 py-1.5 rounded-lg transition-colors max-w-full"
-                                    >
-                                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                      <span className="truncate">{task.link}</span>
-                                    </a>
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  onClick={() => openEditTaskModal(task)}
-                                  className="p-2 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                                  title="編集"
-                                >
-                                  <Edit3 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() =>
-                                    setDeleteConfirm({
-                                      type: 'task',
-                                      id: task.id,
-                                      label: task.title
-                                    })
-                                  }
-                                  className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                  title="削除"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {targets.length > 0 && (
-                              <div className="mt-4 pt-3.5 border-t border-slate-100">
-                                <div className="flex flex-wrap items-center justify-between gap-3">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-xs font-semibold text-slate-500 mr-1">
-                                      担当進捗 ({completedCount}/{targets.length}):
-                                    </span>
-                                    {targets.map((member) => {
-                                      const isDone = completedBy.includes(member.id);
-                                      const isSelf = currentMemberId === member.id;
-                                      const chipContent = (
-                                        <>
-                                          <span
-                                            className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
-                                              isDone
-                                                ? 'bg-emerald-500'
-                                                : member.color || 'bg-indigo-500'
-                                            }`}
-                                          >
-                                            {isDone ? (
-                                              <Check className="w-3 h-3" />
-                                            ) : (
-                                              member.name.slice(0, 1)
-                                            )}
-                                          </span>
-                                          <span>{member.name}</span>
-                                          {isSelf && (
-                                            <span className="text-[10px] opacity-75">(自分)</span>
-                                          )}
-                                        </>
-                                      );
-
-                                      if (isSelf) {
-                                        return (
-                                          <button
-                                            key={member.id}
-                                            onClick={() =>
-                                              toggleMemberTaskCompletion(task, member.id)
-                                            }
-                                            title="クリックで自分の完了ステータスを切り替え"
-                                            className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-bold border transition-all ring-2 ring-offset-1 ${
-                                              isDone
-                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 ring-emerald-200 hover:bg-emerald-100'
-                                                : 'bg-indigo-50/70 text-indigo-800 border-indigo-300 ring-indigo-200 hover:bg-indigo-100'
-                                            }`}
-                                          >
-                                            {chipContent}
-                                          </button>
-                                        );
-                                      }
-
-                                      return (
-                                        <span
-                                          key={member.id}
-                                          title={`${member.name}（${isDone ? '完了' : '未完了'}・他のメンバーのため変更不可）`}
-                                          className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full text-xs font-medium border select-none cursor-default ${
-                                            isDone
-                                              ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/80'
-                                              : 'bg-slate-50 text-slate-500 border-slate-200/80'
-                                          }`}
-                                        >
-                                          {chipContent}
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                                      {renderDueDateBadge(task.dueDate, false, task.dueTimezone)}
+                                      {task.assigneeType === 'ALL' ? (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                          <Users className="w-3.5 h-3.5" />
+                                          全員対象 ({completedCount}/{targets.length}完了)
                                         </span>
-                                      );
-                                    })}
-                                  </div>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                                          <UserCheck className="w-3.5 h-3.5" />
+                                          担当 {targets.length}名 ({completedCount}/{targets.length}完了)
+                                        </span>
+                                      )}
+                                    </div>
 
-                                  <div className="flex items-center gap-2 ml-auto">
-                                    {isCurrentMemberAssigned && (
+                                    <h4 className="text-base sm:text-lg font-bold text-slate-900 leading-snug break-words">
+                                      {task.title}
+                                    </h4>
+
+                                    {task.description && (
+                                      <p className="text-sm text-slate-600 mt-1.5 whitespace-pre-line leading-relaxed">
+                                        {task.description}
+                                      </p>
+                                    )}
+
+                                    {task.link && (
+                                      <div className="mt-2.5">
+                                        <a
+                                          href={normalizeUrl(task.link)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-indigo-600 hover:text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/70 px-3 py-1.5 rounded-lg transition-colors max-w-full"
+                                        >
+                                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                          <span className="truncate">{task.link}</span>
+                                        </a>
+                                      </div>
+                                    )}
+
+                                    <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-xs text-slate-400">
+                                        作成者: {task.createdBy || 'メンバー'}
+                                      </span>
                                       <button
                                         onClick={() =>
-                                          toggleMemberTaskCompletion(task, currentMemberId)
+                                          toggleMemberTaskCompletion(task, currentMember.id)
                                         }
-                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                                          isCurrentMemberDone
-                                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                                            : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'
-                                        }`}
+                                        className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-emerald-600 text-white text-xs font-bold shadow-sm transition-colors flex items-center gap-1.5"
                                       >
                                         <Check className="w-3.5 h-3.5" />
-                                        {isCurrentMemberDone ? '自分は完了済み' : '自分を完了にする'}
+                                        完了にする
                                       </button>
-                                    )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      onClick={() => openEditTaskModal(task)}
+                                      className="p-2 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                                      title="編集"
+                                    >
+                                      <Edit3 className="w-4 h-4" />
+                                    </button>
                                     <button
                                       onClick={() =>
-                                        setExpandedTaskIds((prev) => ({
-                                          ...prev,
-                                          [task.id]: !prev[task.id]
-                                        }))
+                                        setDeleteConfirm({
+                                          type: 'task',
+                                          id: task.id,
+                                          label: task.title
+                                        })
                                       }
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-                                      title="詳細情報"
+                                      className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                      title="削除"
                                     >
-                                      {isExpanded ? (
-                                        <ChevronUp className="w-4 h-4" />
-                                      ) : (
-                                        <ChevronDown className="w-4 h-4" />
-                                      )}
+                                      <Trash2 className="w-4 h-4" />
                                     </button>
                                   </div>
                                 </div>
-
-                                <div className="mt-2.5 w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full transition-all duration-300 ${
-                                      progressPercent === 100 ? 'bg-emerald-500' : 'bg-indigo-500'
-                                    }`}
-                                    style={{ width: `${progressPercent}%` }}
-                                  />
-                                </div>
-
-                                {isExpanded && (
-                                  <div className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500 flex flex-wrap gap-x-6 gap-y-1.5">
-                                    <span>作成者: {task.createdBy || 'メンバー'}</span>
-                                    <span>作成日時: {formatDateTime(task.createdAt)}</span>
-                                    <span>
-                                      未完了リマインド対象:{' '}
-                                      {getIncompleteMembersForTask(task).length > 0
-                                        ? getIncompleteMembersForTask(task)
-                                            .map(
-                                              (m) =>
-                                                `${m.name}${m.discordUserId ? ' (メンション有)' : ''}`
-                                            )
-                                            .join('、')
-                                        : 'なし（全員完了）'}
-                                    </span>
-                                  </div>
-                                )}
                               </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 下部：完了済みアーカイブ（折りたたみで隠せる） */}
+                    <div className="pt-2">
+                      <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-sm">
+                        <button
+                          type="button"
+                          onClick={() => setShowMyTaskArchive((prev) => !prev)}
+                          className="w-full px-5 py-4 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors text-left"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
+                              <CheckCircle2 className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <span className="text-sm font-extrabold text-slate-700">
+                                完了済みアーカイブ
+                              </span>
+                              <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600">
+                                {myTasksData.completed.length}件
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                            <span>{showMyTaskArchive ? '隠す' : '表示する'}</span>
+                            {showMyTaskArchive ? (
+                              <ChevronUp className="w-4 h-4" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4" />
                             )}
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                        </button>
+
+                        {showMyTaskArchive && (
+                          <div className="border-t border-slate-100 p-4 sm:p-5 bg-slate-50/50 space-y-2.5">
+                            {myTasksData.completed.length === 0 ? (
+                              <p className="text-xs sm:text-sm text-slate-400 text-center py-4">
+                                完了済みのアーカイブタスクはまだありません。
+                              </p>
+                            ) : (
+                              myTasksData.completed.map((task) => {
+                                const targets = getTargetMembersForTask(task);
+                                const completedBy = Array.isArray(task.completedBy)
+                                  ? task.completedBy
+                                  : [];
+                                const completedCount = targets.filter((m) =>
+                                  completedBy.includes(m.id)
+                                ).length;
+                                const allDone = completedCount === targets.length;
+
+                                return (
+                                  <div
+                                    key={task.id}
+                                    className="bg-white/90 rounded-xl border border-slate-200/80 p-3.5 sm:p-4 flex items-start gap-3 opacity-85 hover:opacity-100 transition-opacity"
+                                  >
+                                    <button
+                                      onClick={() =>
+                                        toggleMemberTaskCompletion(task, currentMember.id)
+                                      }
+                                      title="未完了に戻す"
+                                      className="mt-0.5 shrink-0 text-emerald-500 hover:text-amber-500 transition-colors"
+                                    >
+                                      <CheckCircle2 className="w-5 h-5" />
+                                    </button>
+
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                                        {renderDueDateBadge(task.dueDate, true, task.dueTimezone)}
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                            allDone
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                                          }`}
+                                        >
+                                          全体進捗 {completedCount}/{targets.length}
+                                        </span>
+                                      </div>
+
+                                      <h4 className="text-sm sm:text-base font-bold text-slate-500 line-through break-words">
+                                        {task.title}
+                                      </h4>
+
+                                      {task.description && (
+                                        <p className="text-xs text-slate-400 mt-1 line-clamp-2 whitespace-pre-line">
+                                          {task.description}
+                                        </p>
+                                      )}
+
+                                      {task.link && (
+                                        <div className="mt-2">
+                                          <a
+                                            href={normalizeUrl(task.link)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-500 hover:text-indigo-700 max-w-full"
+                                          >
+                                            <ExternalLink className="w-3 h-3 shrink-0" />
+                                            <span className="truncate">{task.link}</span>
+                                          </a>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      onClick={() =>
+                                        toggleMemberTaskCompletion(task, currentMember.id)
+                                      }
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold shrink-0 transition-colors"
+                                    >
+                                      未完了に戻す
+                                    </button>
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -2500,9 +2980,9 @@ main().catch(err => {
             )}
 
             {/* ==============================================================
-                TAB 3: Discord通知・リマインダーセンター
+                TAB 3: Discord通知・リマインダーセンター（管理者モード限定）
             ============================================================== */}
-            {activeTab === 'notifications' && (
+            {isAdminMode && activeTab === 'notifications' && (
               <div className="space-y-6">
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-100">
@@ -2704,10 +3184,44 @@ main().catch(err => {
             )}
 
             {/* ==============================================================
-                TAB 4: Discord Webhook 設定 & GitHub Actions 自動リマインド
+                TAB 4: Discord Webhook 設定 & GitHub Actions 自動リマインド（管理者モード限定）
             ============================================================== */}
-            {activeTab === 'deploy' && (
+            {isAdminMode && activeTab === 'deploy' && (
               <div className="space-y-6">
+                {/* 管理者専用URLの確認・コピーカード */}
+                <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <div className="p-2 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-amber-900">
+                        管理者モードで表示中です
+                      </p>
+                      <p className="text-xs text-amber-800">
+                        通常のURLで開いたメンバーには「タスク」「マイタスク」「メンバー」の3タブのみが表示されます。この管理者URLはご自身だけでブックマークしてください。
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(window.location.href, 'adminUrl')}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    {copiedKey === 'adminUrl' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        URLをコピーしました
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        管理者URLをコピー
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 {/* Discord Webhook 連携設定 */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6">
                   <div className="flex items-center gap-2.5 mb-4">
@@ -2757,18 +3271,14 @@ main().catch(err => {
                         type="checkbox"
                         checked={mentionEveryoneInput}
                         onChange={(e) => setMentionEveryoneInput(e.target.checked)}
-                        className="w-4 h-4 rounded text-[#5865F2] focus:ring-[#5865F2]"
+                        className="w-4 h-4 rounded text-[#5865F2] focus:ring-indigo-500"
                       />
-                      <span className="text-xs sm:text-sm font-medium text-slate-700">
-                        「全員」対象のタスクを作成したとき、Discordで{' '}
-                        <code className="bg-slate-100 px-1.5 py-0.5 rounded font-bold">
-                          @everyone
-                        </code>{' '}
-                        メンションを付ける
+                      <span className="text-xs sm:text-sm font-semibold text-slate-700">
+                        該当者が「全員」の新規タスクでは <code className="px-1.5 py-0.5 rounded bg-slate-100 text-[#5865F2]">@everyone</code> で通知する（オフにすると各メンバーID宛にメンション）
                       </span>
                     </label>
 
-                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
                       <button
                         type="submit"
                         className="px-5 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold text-sm shadow-sm transition-all flex items-center gap-2"
@@ -2780,7 +3290,7 @@ main().catch(err => {
                         type="button"
                         onClick={sendTestDiscordMessage}
                         disabled={isSendingNotice}
-                        className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                        className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm shadow-sm transition-all flex items-center gap-2"
                       >
                         <Send className="w-4 h-4" />
                         Discordへテスト送信する
@@ -2789,7 +3299,7 @@ main().catch(err => {
                   </form>
                 </div>
 
-                {/* GitHub Actions 毎日自動リマインドガイド */}
+                {/* GitHub Actions 自動リマインド設定コード */}
                 <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-6 space-y-5">
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 rounded-xl bg-slate-900 text-white">
@@ -2797,93 +3307,68 @@ main().catch(err => {
                     </div>
                     <div>
                       <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-                        GitHub Actionsで毎朝自動リマインドする方法（完全無料）
+                        GitHub Actions 毎日自動リマインダー設定（完全無料）
                       </h2>
                       <p className="text-xs text-slate-500">
-                        下の2つのファイルをGitHubリポジトリに置くだけで、アプリを開いていなくても毎日メサ時間 朝9:00・日本時間 朝9:00に未完了者へ自動メンションが届きます。
+                        アプリを閉じていても、メサ時間（MST）朝9:00・日本時間（JST）朝9:00に未完了メンバーへ自動でDiscordメンションを送ります。
                       </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 1</span>
-                      <h3 className="text-sm font-bold text-slate-900">Discord Webhookを作成</h3>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        Discordチャンネルの歯車 ＞ 連携サービス ＞ ウェブフック ＞ 新しいウェブフックを作成し、URLを上のフォームに保存します。
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 2</span>
-                      <h3 className="text-sm font-bold text-slate-900">GitHub Secretsを2つ登録</h3>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        リポジトリの Settings &gt; Secrets &gt; Actions に{' '}
-                        <code className="bg-slate-200 px-1 rounded">DISCORD_WEBHOOK_URL</code> と{' '}
-                        <code className="bg-slate-200 px-1 rounded">FIREBASE_SERVICE_ACCOUNT</code>{' '}
-                        を登録します。
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5">
-                      <span className="text-xs font-extrabold text-[#5865F2]">STEP 3</span>
-                      <h3 className="text-sm font-bold text-slate-900">2ファイルを配置して公開</h3>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        下のYAMLとJSをリポジトリに追加してプッシュすれば完了。毎朝自動で未完了メンバーを抽出してDiscordへ通知します。
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* YAMLコードブロック */}
+                  {/* 1. YAML */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">
-                        .github/workflows/discord-reminder.yml
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-700">
+                        1. <code className="px-1.5 py-0.5 rounded bg-slate-100">.github/workflows/discord-reminder.yml</code>
+                      </p>
                       <button
+                        type="button"
                         onClick={() => copyToClipboard(githubActionsYaml, 'yaml')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition-colors"
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
                       >
                         {copiedKey === 'yaml' ? (
                           <>
                             <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            コピーしました
+                            コピー済み
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            YAMLをコピー
+                            コピー
                           </>
                         )}
                       </button>
                     </div>
-                    <pre className="bg-slate-900 text-slate-100 rounded-xl p-4 text-xs overflow-x-auto leading-relaxed">
+                    <pre className="bg-slate-900 text-slate-100 text-xs p-4 rounded-xl overflow-x-auto leading-relaxed">
                       <code>{githubActionsYaml}</code>
                     </pre>
                   </div>
 
-                  {/* Node.jsスクリプトブロック */}
+                  {/* 2. JS */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700">
-                        scripts/check-reminders.js
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-700">
+                        2. <code className="px-1.5 py-0.5 rounded bg-slate-100">scripts/check-reminders.js</code>
+                      </p>
                       <button
+                        type="button"
                         onClick={() => copyToClipboard(reminderScriptJs, 'script')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition-colors"
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors"
                       >
                         {copiedKey === 'script' ? (
                           <>
                             <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            コピーしました
+                            コピー済み
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            スクリプトをコピー
+                            コピー
                           </>
                         )}
                       </button>
                     </div>
-                    <pre className="bg-slate-900 text-slate-100 rounded-xl p-4 text-xs overflow-x-auto leading-relaxed">
+                    <pre className="bg-slate-900 text-slate-100 text-xs p-4 rounded-xl overflow-x-auto max-h-80 leading-relaxed">
                       <code>{reminderScriptJs}</code>
                     </pre>
                   </div>
@@ -2900,15 +3385,26 @@ main().catch(err => {
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-lg border-t border-slate-200 px-2 py-1.5 flex items-center justify-around">
         {[
           { id: 'tasks', label: 'タスク', icon: CheckCircle2 },
-          { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
           {
-            id: 'notifications',
-            label: 'Discord通知',
-            icon: MessageSquare,
-            badge: unsentReminderCount > 0 ? unsentReminderCount : null,
-            badgeUrgent: unsentReminderCount > 0
+            id: 'my-tasks',
+            label: 'マイタスク',
+            icon: UserCheck,
+            badge: currentMemberId ? myTasksData.incomplete.length : null,
+            badgeUrgent: myTasksData.urgentCount > 0
           },
-          { id: 'deploy', label: '連携設定', icon: GitBranch }
+          { id: 'members', label: 'メンバー', icon: Users, badge: members.length },
+          ...(isAdminMode
+            ? [
+                {
+                  id: 'notifications',
+                  label: 'Discord通知',
+                  icon: MessageSquare,
+                  badge: unsentReminderCount > 0 ? unsentReminderCount : null,
+                  badgeUrgent: unsentReminderCount > 0
+                },
+                { id: 'deploy', label: '連携設定', icon: GitBranch }
+              ]
+            : [])
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -2916,7 +3412,7 @@ main().catch(err => {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`relative flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl transition-colors ${
+              className={`relative flex flex-col items-center gap-1 px-2 py-1.5 rounded-xl transition-colors ${
                 isActive ? 'text-[#5865F2]' : 'text-slate-500'
               }`}
             >
